@@ -1,0 +1,689 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type QueryConstraint,
+} from 'firebase/firestore';
+import {
+  type AcademicClass,
+  type Chapter,
+  type DifficultyLevel,
+  type LanguageMode,
+  type PaperQuestionSnapshot,
+  type Question,
+  type QuestionType,
+  type QuestionVisibility,
+  type SavedPaper,
+  type SchoolBranding,
+  type Subject,
+  type UserProfile,
+} from '../types/index.ts';
+import { db, handleFirestoreError, OperationType } from './firebase.ts';
+
+// Helper to sort timestamps descending safely
+function tsMillis(t?: { toMillis?: () => number }): number {
+  return t && typeof t.toMillis === 'function' ? t.toMillis() : 0;
+}
+
+// -----------------------------------------------------------------------------
+// School Branding
+// -----------------------------------------------------------------------------
+export async function getSchoolBranding(uid: string): Promise<SchoolBranding | null> {
+  const path = `schoolBranding/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'schoolBranding', uid));
+    if (!snap.exists()) return null;
+    return snap.data() as SchoolBranding;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveSchoolBranding(
+  uid: string,
+  input: {
+    schoolName: string;
+    tagline?: string;
+    address: string;
+    phone: string;
+    contactEmail?: string;
+    logoDataUrl?: string;
+  }
+): Promise<void> {
+  const path = `schoolBranding/${uid}`;
+  try {
+    const ref = doc(db, 'schoolBranding', uid);
+    const existing = await getDoc(ref);
+    const cleanPayload: Record<string, unknown> = {
+      schoolName: input.schoolName.trim().slice(0, 160),
+      address: input.address.trim().slice(0, 300),
+      phone: input.phone.trim().slice(0, 60),
+      tagline: (input.tagline || '').trim().slice(0, 200),
+      contactEmail: (input.contactEmail || '').trim().slice(0, 160),
+      logoDataUrl: (input.logoDataUrl || '').trim(),
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(ref, cleanPayload);
+    } else {
+      await setDoc(ref, { uid, ...cleanPayload });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Profiles (Admin read list)
+// -----------------------------------------------------------------------------
+export async function listProfiles(): Promise<UserProfile[]> {
+  const path = 'profiles';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    return snap.docs.map((d) => d.data() as UserProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Classes CRUD
+// -----------------------------------------------------------------------------
+export async function listClasses(includeInactive = false): Promise<AcademicClass[]> {
+  const path = 'classes';
+  try {
+    const constraints: QueryConstraint[] = includeInactive
+      ? [limit(100)]
+      : [where('isActive', '==', true), limit(100)];
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AcademicClass, 'id'>) }))
+      .sort((a, b) => a.orderIndex - b.orderIndex || a.name.localeCompare(b.name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createClass(
+  adminUid: string,
+  input: { name: string; code?: string; orderIndex: number; isActive: boolean }
+): Promise<string> {
+  const path = 'classes';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      name: input.name.trim().slice(0, 80),
+      code: (input.code || '').trim().slice(0, 32),
+      orderIndex: Number(input.orderIndex) || 1,
+      isActive: Boolean(input.isActive),
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateClass(
+  classId: string,
+  input: { name: string; code?: string; orderIndex: number; isActive: boolean }
+): Promise<void> {
+  const path = `classes/${classId}`;
+  try {
+    await updateDoc(doc(db, 'classes', classId), {
+      name: input.name.trim().slice(0, 80),
+      code: (input.code || '').trim().slice(0, 32),
+      orderIndex: Number(input.orderIndex) || 1,
+      isActive: Boolean(input.isActive),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteClass(classId: string): Promise<void> {
+  const path = `classes/${classId}`;
+  try {
+    await deleteDoc(doc(db, 'classes', classId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Subjects CRUD
+// -----------------------------------------------------------------------------
+export async function listSubjects(classId?: string, includeInactive = false): Promise<Subject[]> {
+  const path = 'subjects';
+  try {
+    const constraints: QueryConstraint[] = [];
+    if (!includeInactive) constraints.push(where('isActive', '==', true));
+    if (classId) constraints.push(where('classId', '==', classId));
+    constraints.push(limit(200));
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }))
+      .sort((a, b) => a.orderIndex - b.orderIndex || a.name.localeCompare(b.name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createSubject(
+  adminUid: string,
+  input: { classId: string; name: string; language: LanguageMode; orderIndex: number; isActive: boolean }
+): Promise<string> {
+  const path = 'subjects';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      classId: input.classId,
+      name: input.name.trim().slice(0, 100),
+      language: input.language,
+      orderIndex: Number(input.orderIndex) || 1,
+      isActive: Boolean(input.isActive),
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSubject(
+  subjectId: string,
+  input: { classId: string; name: string; language: LanguageMode; orderIndex: number; isActive: boolean }
+): Promise<void> {
+  const path = `subjects/${subjectId}`;
+  try {
+    await updateDoc(doc(db, 'subjects', subjectId), {
+      classId: input.classId,
+      name: input.name.trim().slice(0, 100),
+      language: input.language,
+      orderIndex: Number(input.orderIndex) || 1,
+      isActive: Boolean(input.isActive),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSubject(subjectId: string): Promise<void> {
+  const path = `subjects/${subjectId}`;
+  try {
+    await deleteDoc(doc(db, 'subjects', subjectId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Chapters CRUD
+// -----------------------------------------------------------------------------
+export async function listChapters(
+  filters?: { classId?: string; subjectId?: string },
+  includeInactive = false
+): Promise<Chapter[]> {
+  const path = 'chapters';
+  try {
+    const constraints: QueryConstraint[] = [];
+    if (!includeInactive) constraints.push(where('isActive', '==', true));
+    if (filters?.classId) constraints.push(where('classId', '==', filters.classId));
+    if (filters?.subjectId) constraints.push(where('subjectId', '==', filters.subjectId));
+    constraints.push(limit(300));
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Chapter, 'id'>) }))
+      .sort((a, b) => a.chapterNumber - b.chapterNumber || a.title.localeCompare(b.title));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createChapter(
+  adminUid: string,
+  input: {
+    classId: string;
+    subjectId: string;
+    chapterNumber: number;
+    title: string;
+    titleUr?: string;
+    isActive: boolean;
+  }
+): Promise<string> {
+  const path = 'chapters';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      classId: input.classId,
+      subjectId: input.subjectId,
+      chapterNumber: Number(input.chapterNumber) || 1,
+      title: input.title.trim().slice(0, 200),
+      titleUr: (input.titleUr || '').trim().slice(0, 240),
+      isActive: Boolean(input.isActive),
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateChapter(
+  chapterId: string,
+  input: {
+    classId: string;
+    subjectId: string;
+    chapterNumber: number;
+    title: string;
+    titleUr?: string;
+    isActive: boolean;
+  }
+): Promise<void> {
+  const path = `chapters/${chapterId}`;
+  try {
+    await updateDoc(doc(db, 'chapters', chapterId), {
+      classId: input.classId,
+      subjectId: input.subjectId,
+      chapterNumber: Number(input.chapterNumber) || 1,
+      title: input.title.trim().slice(0, 200),
+      titleUr: (input.titleUr || '').trim().slice(0, 240),
+      isActive: Boolean(input.isActive),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteChapter(chapterId: string): Promise<void> {
+  const path = `chapters/${chapterId}`;
+  try {
+    await deleteDoc(doc(db, 'chapters', chapterId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Questions Bank CRUD
+// -----------------------------------------------------------------------------
+export interface QuestionInput {
+  classId: string;
+  subjectId: string;
+  chapterId: string;
+  type: QuestionType;
+  language: LanguageMode;
+  questionText: string;
+  questionTextUr?: string;
+  options?: string[];
+  correctOptionIndex?: number;
+  answerText?: string;
+  marks: number;
+  difficulty: DifficultyLevel;
+  visibility: QuestionVisibility;
+}
+
+function buildCleanQuestionFields(input: QuestionInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    classId: input.classId,
+    subjectId: input.subjectId,
+    chapterId: input.chapterId,
+    type: input.type,
+    language: input.language,
+    questionText: input.questionText.trim().slice(0, 2000),
+    questionTextUr: (input.questionTextUr || '').trim().slice(0, 2000),
+    answerText: (input.answerText || '').trim().slice(0, 4000),
+    marks: Math.min(100, Math.max(0.5, Number(input.marks) || 1)),
+    difficulty: input.difficulty,
+    visibility: input.visibility,
+  };
+  if (input.type === 'mcq') {
+    const cleanOptions = (input.options || ['', '', '', ''])
+      .slice(0, 4)
+      .map((o) => String(o ?? '').trim().slice(0, 500));
+    while (cleanOptions.length < 4) cleanOptions.push('');
+    payload.options = cleanOptions;
+    payload.correctOptionIndex = Math.min(3, Math.max(0, Number(input.correctOptionIndex) || 0));
+  } else {
+    payload.options = [];
+  }
+  return payload;
+}
+
+export async function listQuestions(
+  uid: string,
+  isAdminUser: boolean,
+  filters?: { classId?: string; subjectId?: string; chapterIds?: string[]; type?: QuestionType }
+): Promise<Question[]> {
+  const path = 'questions';
+  try {
+    const results = new Map<string, Question>();
+
+    if (isAdminUser) {
+      const constraints: QueryConstraint[] = [];
+      if (filters?.classId) constraints.push(where('classId', '==', filters.classId));
+      if (filters?.subjectId) constraints.push(where('subjectId', '==', filters.subjectId));
+      constraints.push(limit(400));
+      const snap = await getDocs(query(collection(db, path), ...constraints));
+      snap.docs.forEach((d) => {
+        results.set(d.id, { id: d.id, ...(d.data() as Omit<Question, 'id'>) });
+      });
+    } else {
+      const sharedConstraints: QueryConstraint[] = [where('visibility', '==', 'shared')];
+      const privateConstraints: QueryConstraint[] = [where('ownerId', '==', uid)];
+      if (filters?.classId) {
+        sharedConstraints.push(where('classId', '==', filters.classId));
+        privateConstraints.push(where('classId', '==', filters.classId));
+      }
+      if (filters?.subjectId) {
+        sharedConstraints.push(where('subjectId', '==', filters.subjectId));
+        privateConstraints.push(where('subjectId', '==', filters.subjectId));
+      }
+      sharedConstraints.push(limit(300));
+      privateConstraints.push(limit(200));
+
+      const [sharedSnap, privateSnap] = await Promise.all([
+        getDocs(query(collection(db, path), ...sharedConstraints)),
+        getDocs(query(collection(db, path), ...privateConstraints)),
+      ]);
+      sharedSnap.docs.forEach((d) => {
+        results.set(d.id, { id: d.id, ...(d.data() as Omit<Question, 'id'>) });
+      });
+      privateSnap.docs.forEach((d) => {
+        results.set(d.id, { id: d.id, ...(d.data() as Omit<Question, 'id'>) });
+      });
+    }
+
+    let list = Array.from(results.values());
+    if (filters?.chapterIds && filters.chapterIds.length > 0) {
+      const allowed = new Set(filters.chapterIds);
+      list = list.filter((q) => allowed.has(q.chapterId));
+    }
+    if (filters?.type) {
+      list = list.filter((q) => q.type === filters.type);
+    }
+    return list.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createQuestion(ownerId: string, input: QuestionInput): Promise<string> {
+  const path = 'questions';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ...buildCleanQuestionFields(input),
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateQuestion(questionId: string, input: QuestionInput): Promise<void> {
+  const path = `questions/${questionId}`;
+  try {
+    await updateDoc(doc(db, 'questions', questionId), {
+      ...buildCleanQuestionFields(input),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteQuestion(questionId: string): Promise<void> {
+  const path = `questions/${questionId}`;
+  try {
+    await deleteDoc(doc(db, 'questions', questionId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function bulkImportQuestions(
+  ownerId: string,
+  items: QuestionInput[]
+): Promise<{ imported: number; failed: number; created: Question[] }> {
+  const path = 'questions';
+  let imported = 0;
+  let failed = 0;
+  const created: Question[] = [];
+  const CHUNK_SIZE = 40;
+
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const chunk = items.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    const staged: Question[] = [];
+    for (const item of chunk) {
+      const ref = doc(collection(db, path));
+      const fields = buildCleanQuestionFields(item);
+      batch.set(ref, {
+        ...fields,
+        ownerId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      staged.push({
+        id: ref.id,
+        ...item,
+        ownerId,
+      });
+    }
+    try {
+      await batch.commit();
+      imported += chunk.length;
+      created.push(...staged);
+    } catch (error) {
+      console.error('Bulk import batch error:', error);
+      failed += chunk.length;
+    }
+  }
+  return { imported, failed, created };
+}
+
+// -----------------------------------------------------------------------------
+// Saved Papers CRUD
+// -----------------------------------------------------------------------------
+export interface SavedPaperInput {
+  title: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  chapterIds: string[];
+  chapterNames: string[];
+  examDate: string;
+  timeAllowed: string;
+  totalMarks: number;
+  instructions?: string;
+  language: LanguageMode;
+  includeAnswerKey: boolean;
+  questions: PaperQuestionSnapshot[];
+  previousQuestionIds?: string[];
+}
+
+export async function listSavedPapers(ownerId: string): Promise<SavedPaper[]> {
+  const path = 'savedPapers';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('ownerId', '==', ownerId), limit(100))
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SavedPaper, 'id'>) }))
+      .sort((a, b) => tsMillis(b.updatedAt) - tsMillis(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function getSavedPaper(paperId: string): Promise<SavedPaper | null> {
+  const path = `savedPapers/${paperId}`;
+  try {
+    const snap = await getDoc(doc(db, 'savedPapers', paperId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<SavedPaper, 'id'>) };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function createSavedPaper(ownerId: string, input: SavedPaperInput): Promise<string> {
+  const path = 'savedPapers';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId,
+      title: input.title.trim().slice(0, 200),
+      classId: input.classId,
+      className: input.className.slice(0, 80),
+      subjectId: input.subjectId,
+      subjectName: input.subjectName.slice(0, 100),
+      chapterIds: input.chapterIds.slice(0, 50),
+      chapterNames: input.chapterNames.slice(0, 50),
+      examDate: input.examDate.slice(0, 40),
+      timeAllowed: input.timeAllowed.slice(0, 60),
+      totalMarks: Math.max(0, Number(input.totalMarks) || 0),
+      instructions: (input.instructions || '').trim().slice(0, 1200),
+      language: input.language,
+      includeAnswerKey: Boolean(input.includeAnswerKey),
+      questions: input.questions.slice(0, 150),
+      previousQuestionIds: (input.previousQuestionIds || []).slice(0, 200),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSavedPaper(paperId: string, input: SavedPaperInput): Promise<void> {
+  const path = `savedPapers/${paperId}`;
+  try {
+    await updateDoc(doc(db, 'savedPapers', paperId), {
+      title: input.title.trim().slice(0, 200),
+      classId: input.classId,
+      className: input.className.slice(0, 80),
+      subjectId: input.subjectId,
+      subjectName: input.subjectName.slice(0, 100),
+      chapterIds: input.chapterIds.slice(0, 50),
+      chapterNames: input.chapterNames.slice(0, 50),
+      examDate: input.examDate.slice(0, 40),
+      timeAllowed: input.timeAllowed.slice(0, 60),
+      totalMarks: Math.max(0, Number(input.totalMarks) || 0),
+      instructions: (input.instructions || '').trim().slice(0, 1200),
+      language: input.language,
+      includeAnswerKey: Boolean(input.includeAnswerKey),
+      questions: input.questions.slice(0, 150),
+      previousQuestionIds: (input.previousQuestionIds || []).slice(0, 200),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSavedPaper(paperId: string): Promise<void> {
+  const path = `savedPapers/${paperId}`;
+  try {
+    await deleteDoc(doc(db, 'savedPapers', paperId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Shared Chapter Rotation (Cross-User Anti-Repeat Question Selection)
+// -----------------------------------------------------------------------------
+export async function getChapterRotationIds(
+  subjectId: string,
+  chapterIds: string[]
+): Promise<Set<string>> {
+  const used = new Set<string>();
+  const uniqueChapters = Array.from(new Set(chapterIds)).slice(0, 20);
+  await Promise.all(
+    uniqueChapters.map(async (chapterId) => {
+      try {
+        const snap = await getDoc(doc(db, 'chapterRotation', `${subjectId}_${chapterId}`));
+        if (!snap.exists()) return;
+        const data = snap.data() as { usedQuestionIds?: string[] };
+        if (Array.isArray(data.usedQuestionIds)) {
+          data.usedQuestionIds.forEach((id) => used.add(id));
+        }
+      } catch {
+        // Non-fatal fallback: continue with local history if rotation doc is unreadable
+      }
+    })
+  );
+  return used;
+}
+
+export async function recordChapterRotationIds(
+  classId: string,
+  subjectId: string,
+  pickedByChapter: Map<string, string[]>,
+  chapterPoolSizes: Map<string, number>
+): Promise<void> {
+  const entries = Array.from(pickedByChapter.entries()).slice(0, 20);
+  await Promise.all(
+    entries.map(async ([chapterId, newIds]) => {
+      if (newIds.length === 0) return;
+      const rotationId = `${subjectId}_${chapterId}`;
+      const ref = doc(db, 'chapterRotation', rotationId);
+      try {
+        const snap = await getDoc(ref);
+        const existingList = snap.exists()
+          ? (((snap.data() as { usedQuestionIds?: string[] }).usedQuestionIds) || [])
+          : [];
+        const poolSize = chapterPoolSizes.get(chapterId) || 0;
+
+        // Deduplicate while keeping newest IDs at the end
+        const merged = Array.from(new Set([...existingList, ...newIds]));
+
+        // If every question in the chapter has now been served, reset the window
+        // to only this latest batch so future papers cycle cleanly.
+        const nextList =
+          poolSize > 0 && merged.length >= poolSize
+            ? Array.from(new Set(newIds)).slice(-300)
+            : merged.slice(-300);
+
+        if (snap.exists()) {
+          await updateDoc(ref, {
+            usedQuestionIds: nextList,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, {
+            classId,
+            subjectId,
+            chapterId,
+            usedQuestionIds: nextList,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.warn('Rotation history update skipped:', err);
+      }
+    })
+  );
+}
+

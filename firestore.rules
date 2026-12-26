@@ -1,0 +1,425 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Helpers (Order: Auth -> Static Validation -> Relational Checks)
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwnerId(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'abdullahshahid.20100@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isSafeLogoUrl(url) {
+      return url is string &&
+        url.size() <= 120000 && (
+          url == '' ||
+          url.matches('^https://.+') ||
+          url.matches('^data:image/(png|jpeg|webp);base64,.*')
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (called on both create and update)
+    // -------------------------------------------------------------------------
+    function isValidAdminRecord(data, docId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == docId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProfile(data, docId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == docId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (data.role == 'user' || data.role == 'admin') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolBranding(data, docId) {
+      return data.keys().hasAll(['uid', 'schoolName', 'address', 'phone', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'schoolName', 'tagline', 'address', 'phone', 'contactEmail', 'logoDataUrl', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == docId &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 160 &&
+        isSafeOptionalString(data, 'tagline', 200) &&
+        data.address is string && data.address.size() <= 300 &&
+        data.phone is string && data.phone.size() <= 60 &&
+        isSafeOptionalString(data, 'contactEmail', 160) &&
+        (!('logoDataUrl' in data) || isSafeLogoUrl(data.logoDataUrl)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicClass(data) {
+      return data.keys().hasAll(['name', 'orderIndex', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'code', 'orderIndex', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        isSafeOptionalString(data, 'code', 32) &&
+        data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 999 &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['classId', 'name', 'language', 'orderIndex', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['classId', 'name', 'language', 'orderIndex', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.classId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        (data.language == 'en' || data.language == 'ur' || data.language == 'bilingual') &&
+        data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 999 &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChapter(data) {
+      return data.keys().hasAll(['classId', 'subjectId', 'chapterNumber', 'title', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['classId', 'subjectId', 'chapterNumber', 'title', 'titleUr', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.classId) &&
+        isValidId(data.subjectId) &&
+        data.chapterNumber is number && data.chapterNumber >= 0 && data.chapterNumber <= 999 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isSafeOptionalString(data, 'titleUr', 240) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMcqOptions(data) {
+      return !('options' in data) || (
+        data.options is list &&
+        data.options.size() <= 4 &&
+        (data.options.size() == 0 || (data.options[0] is string && data.options[0].size() <= 500))
+      );
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['classId', 'subjectId', 'chapterId', 'type', 'language', 'questionText', 'marks', 'difficulty', 'visibility', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['classId', 'subjectId', 'chapterId', 'type', 'language', 'questionText', 'questionTextUr', 'options', 'correctOptionIndex', 'answerText', 'marks', 'difficulty', 'visibility', 'ownerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.classId) &&
+        isValidId(data.subjectId) &&
+        isValidId(data.chapterId) &&
+        (data.type == 'mcq' || data.type == 'short' || data.type == 'long' || data.type == 'grammar_en' || data.type == 'grammar_ur') &&
+        (data.language == 'en' || data.language == 'ur' || data.language == 'bilingual') &&
+        data.questionText is string && data.questionText.size() >= 1 && data.questionText.size() <= 2000 &&
+        isSafeOptionalString(data, 'questionTextUr', 2000) &&
+        isValidMcqOptions(data) &&
+        (!('correctOptionIndex' in data) || (data.correctOptionIndex is number && data.correctOptionIndex >= 0 && data.correctOptionIndex <= 3)) &&
+        isSafeOptionalString(data, 'answerText', 4000) &&
+        data.marks is number && data.marks >= 0.5 && data.marks <= 100 &&
+        (data.difficulty == 'easy' || data.difficulty == 'medium' || data.difficulty == 'hard') &&
+        (data.visibility == 'shared' || data.visibility == 'private') &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedPaper(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'language', 'includeAnswerKey', 'questions', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'instructions', 'language', 'includeAnswerKey', 'questions', 'previousQuestionIds', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isValidId(data.classId) &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 80 &&
+        isValidId(data.subjectId) &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 100 &&
+        data.chapterIds is list && data.chapterIds.size() <= 50 && (data.chapterIds.size() == 0 || data.chapterIds[0] is string) &&
+        data.chapterNames is list && data.chapterNames.size() <= 50 && (data.chapterNames.size() == 0 || data.chapterNames[0] is string) &&
+        data.examDate is string && data.examDate.size() <= 40 &&
+        data.timeAllowed is string && data.timeAllowed.size() <= 60 &&
+        data.totalMarks is number && data.totalMarks >= 0 && data.totalMarks <= 1000 &&
+        isSafeOptionalString(data, 'instructions', 1200) &&
+        (data.language == 'en' || data.language == 'ur' || data.language == 'bilingual') &&
+        data.includeAnswerKey is bool &&
+        data.questions is list && data.questions.size() <= 150 && (data.questions.size() == 0 || data.questions[0] is map) &&
+        (!('previousQuestionIds' in data) || (data.previousQuestionIds is list && data.previousQuestionIds.size() <= 200 && (data.previousQuestionIds.size() == 0 || data.previousQuestionIds[0] is string))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChapterRotation(data, docId) {
+      return data.keys().hasAll(['classId', 'subjectId', 'chapterId', 'usedQuestionIds', 'updatedAt']) &&
+        data.keys().hasOnly(['classId', 'subjectId', 'chapterId', 'usedQuestionIds', 'updatedAt']) &&
+        isValidId(data.classId) &&
+        isValidId(data.subjectId) &&
+        isValidId(data.chapterId) &&
+        docId == data.subjectId + '_' + data.chapterId &&
+        data.usedQuestionIds is list && data.usedQuestionIds.size() <= 300 &&
+        (data.usedQuestionIds.size() == 0 || data.usedQuestionIds[0] is string) &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // /admins/{userId}
+    // -------------------------------------------------------------------------
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) &&
+        isValidAdminRecord(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /profiles/{userId} — PII isolated; users cannot self-assign admin role
+    // -------------------------------------------------------------------------
+    match /profiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) &&
+        isValidProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOwnerId(userId) &&
+        (incoming().role == 'user' || isBootstrapAdmin() || exists(/databases/$(database)/documents/admins/$(userId)));
+      allow update: if isSignedIn() && isValidId(userId) &&
+        isValidProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isOwnerId(userId) && incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])) ||
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /schoolBranding/{userId} — Owner or Admin only (stores compressed logo)
+    // -------------------------------------------------------------------------
+    match /schoolBranding/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) &&
+        isValidSchoolBranding(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        isOwnerId(userId);
+      allow update: if isSignedIn() && isValidId(userId) &&
+        isValidSchoolBranding(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        isOwnerId(userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'tagline', 'address', 'phone', 'contactEmail', 'logoDataUrl', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // /classes/{classId} — Global catalog (Admin writes, Signed-in reads active)
+    // -------------------------------------------------------------------------
+    match /classes/{classId} {
+      allow get: if isSignedIn() && isValidId(classId) && (existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if isSignedIn() && isValidId(classId) &&
+        isValidAcademicClass(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() && isValidId(classId) &&
+        isValidAcademicClass(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'orderIndex', 'isActive', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(classId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /subjects/{subjectId} — Global catalog linked to classes
+    // -------------------------------------------------------------------------
+    match /subjects/{subjectId} {
+      allow get: if isSignedIn() && isValidId(subjectId) && (existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if isSignedIn() && isValidId(subjectId) &&
+        isValidSubject(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow update: if isSignedIn() && isValidId(subjectId) &&
+        isValidSubject(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'name', 'language', 'orderIndex', 'isActive', 'updatedAt']) &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId));
+      allow delete: if isSignedIn() && isValidId(subjectId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /chapters/{chapterId} — Global catalog linked to classes & subjects
+    // -------------------------------------------------------------------------
+    match /chapters/{chapterId} {
+      allow get: if isSignedIn() && isValidId(chapterId) && (existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if isSignedIn() && isValidId(chapterId) &&
+        isValidChapter(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+      allow update: if isSignedIn() && isValidId(chapterId) &&
+        isValidChapter(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'subjectId', 'chapterNumber', 'title', 'titleUr', 'isActive', 'updatedAt']) &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId));
+      allow delete: if isSignedIn() && isValidId(chapterId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /questions/{questionId} — Shared bank (admin) + private custom (teacher)
+    // -------------------------------------------------------------------------
+    match /questions/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId) && (
+        existing().visibility == 'shared' ||
+        existing().ownerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().visibility == 'shared' ||
+        existing().ownerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(questionId) &&
+        isValidQuestion(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+        exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && (
+          (incoming().visibility == 'private' && isSignedIn()) ||
+          (incoming().visibility == 'shared' && isAdmin())
+        );
+      allow update: if isSignedIn() && isValidId(questionId) &&
+        isValidQuestion(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'subjectId', 'chapterId', 'type', 'language', 'questionText', 'questionTextUr', 'options', 'correctOptionIndex', 'answerText', 'marks', 'difficulty', 'visibility', 'updatedAt']) && (
+          (existing().ownerId == request.auth.uid && existing().visibility == 'private' && incoming().visibility == 'private') ||
+          isAdmin()
+        );
+      allow delete: if isSignedIn() && isValidId(questionId) && (
+        (existing().ownerId == request.auth.uid && existing().visibility == 'private') ||
+        isAdmin()
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // /savedPapers/{paperId} — Owner or Admin only
+    // -------------------------------------------------------------------------
+    match /savedPapers/{paperId} {
+      allow get: if isSignedIn() && isValidId(paperId) && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(paperId) &&
+        isValidSavedPaper(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(paperId) &&
+        isValidSavedPaper(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'instructions', 'language', 'includeAnswerKey', 'questions', 'previousQuestionIds', 'updatedAt']) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(paperId) && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // /chapterRotation/{rotationId} — Shared non-repeating question history
+    // -------------------------------------------------------------------------
+    match /chapterRotation/{rotationId} {
+      allow get: if isSignedIn() && isValidId(rotationId);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(rotationId) &&
+        isValidChapterRotation(incoming(), rotationId) &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+        exists(/databases/$(database)/documents/chapters/$(incoming().chapterId));
+      allow update: if isSignedIn() && isValidId(rotationId) &&
+        isValidChapterRotation(incoming(), rotationId) &&
+        incoming().classId == existing().classId &&
+        incoming().subjectId == existing().subjectId &&
+        incoming().chapterId == existing().chapterId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['usedQuestionIds', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(rotationId) && isAdmin();
+    }
+  }
+}

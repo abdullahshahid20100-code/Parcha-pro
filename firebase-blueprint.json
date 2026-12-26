@@ -1,0 +1,195 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized administrator registry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and assigned role (user or admin).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "SchoolBranding": {
+      "title": "SchoolBranding",
+      "description": "School or academy branding details and compressed logo rendered in A4 paper headers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "logoDataUrl": { "type": "string", "maxLength": 120000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "schoolName", "address", "phone", "updatedAt"]
+    },
+    "AcademicClass": {
+      "title": "AcademicClass",
+      "description": "School grade or class level (e.g., 9th, 10th, 11th, 12th).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "code": { "type": "string", "maxLength": 32 },
+        "orderIndex": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "orderIndex", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject assigned to a specific class.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "language": { "type": "string", "enum": ["en", "ur", "bilingual"] },
+        "orderIndex": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "name", "language", "orderIndex", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "Curriculum chapter belonging to a class and subject.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chapterNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleUr": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "subjectId", "chapterNumber", "title", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Question bank item supporting MCQs, short, long, English grammar, and Urdu grammar.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chapterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["mcq", "short", "long", "grammar_en", "grammar_ur"] },
+        "language": { "type": "string", "enum": ["en", "ur", "bilingual"] },
+        "questionText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "questionTextUr": { "type": "string", "maxLength": 2000 },
+        "options": { "type": "array", "description": "Up to 4 MCQ choices" },
+        "correctOptionIndex": { "type": "number" },
+        "answerText": { "type": "string", "maxLength": 4000 },
+        "marks": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "visibility": { "type": "string", "enum": ["shared", "private"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "subjectId", "chapterId", "type", "language", "questionText", "marks", "difficulty", "visibility", "ownerId", "createdAt", "updatedAt"]
+    },
+    "SavedPaper": {
+      "title": "SavedPaper",
+      "description": "Saved examination paper snapshot with section ordering and metadata for reprinting or editing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "chapterIds": { "type": "array", "description": "Selected chapter IDs (max 50)" },
+        "chapterNames": { "type": "array", "description": "Selected chapter titles (max 50)" },
+        "examDate": { "type": "string", "maxLength": 40 },
+        "timeAllowed": { "type": "string", "maxLength": 60 },
+        "totalMarks": { "type": "number" },
+        "instructions": { "type": "string", "maxLength": 1200 },
+        "language": { "type": "string", "enum": ["en", "ur", "bilingual"] },
+        "includeAnswerKey": { "type": "boolean" },
+        "questions": { "type": "array", "description": "Ordered snapshot of paper questions (max 150)" },
+        "previousQuestionIds": { "type": "array", "description": "IDs excluded on regeneration (max 200)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "classId", "className", "subjectId", "subjectName", "chapterIds", "chapterNames", "examDate", "timeAllowed", "totalMarks", "language", "includeAnswerKey", "questions", "createdAt", "updatedAt"]
+    },
+    "ChapterRotation": {
+      "title": "ChapterRotation",
+      "description": "Shared rolling history of recently served question IDs per chapter so consecutive papers avoid repeating questions across users.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chapterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "usedQuestionIds": { "type": "array", "description": "Recently served question IDs (max 300)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "subjectId", "chapterId", "usedQuestionIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authorized admin role documents."
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User accounts and role records isolated per user."
+    },
+    "/schoolBranding/{userId}": {
+      "schema": { "$ref": "#/entities/SchoolBranding" },
+      "description": "Per-user school branding and logo used in printable A4 headers."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/AcademicClass" },
+      "description": "Global classes catalog managed by admins."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Global subjects catalog linked to classes."
+    },
+    "/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Global chapters catalog linked to classes and subjects."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Shared curriculum questions and private teacher custom questions."
+    },
+    "/savedPapers/{paperId}": {
+      "schema": { "$ref": "#/entities/SavedPaper" },
+      "description": "Saved examination papers isolated per owner."
+    },
+    "/chapterRotation/{rotationId}": {
+      "schema": { "$ref": "#/entities/ChapterRotation" },
+      "description": "Shared anti-repeat question rotation tracker per subject and chapter."
+    }
+  }
+}

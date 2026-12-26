@@ -1,0 +1,6 @@
+{
+  "name": "Auto Paper Maker",
+  "description": "Production exam paper builder for schools and academies in Pakistan supporting English, Urdu/RTL, and Grammar questions with live database persistence, role-based admin bank management, school branding, and A4 print-ready output.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

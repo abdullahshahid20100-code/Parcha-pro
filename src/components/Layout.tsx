@@ -1,0 +1,210 @@
+import React, { useState } from 'react';
+import { NavLink, useNavigate } from 'react-router-dom';
+import {
+  Building2,
+  FilePlus2,
+  FolderOpen,
+  Home,
+  LogOut,
+  Menu,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { BrandLogo } from './BrandLogo.tsx';
+import { useAuth } from '../contexts/AuthContext.tsx';
+import { isValidLogoSrc } from '../lib/imageUtils.ts';
+
+interface LayoutProps {
+  title: string;
+  subtitle?: string;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+export function Layout({ title, subtitle, actions, children }: LayoutProps) {
+  const { user, profile, branding, isAdmin, logout, resendVerificationEmail, refreshUser } = useAuth();
+  const navigate = useNavigate();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [verifyMessage, setVerifyMessage] = useState('');
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/');
+  };
+
+  const navItems = [
+    { to: '/', label: 'Home', icon: Home, end: true },
+    { to: '/dashboard', label: 'Paper Builder', icon: FilePlus2, end: false },
+    { to: '/saved-papers', label: 'Saved Papers', icon: FolderOpen, end: false },
+    { to: '/branding', label: 'School Branding', icon: Building2, end: false },
+    { to: '/admin', label: 'Admin Panel', icon: ShieldCheck, end: false },
+  ];
+
+  const handleResend = async () => {
+    try {
+      await resendVerificationEmail();
+      setVerifyMessage('Verification link sent. Check your inbox.');
+    } catch {
+      setVerifyMessage('Could not send link right now. Try again shortly.');
+    }
+  };
+
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full">
+      <div className="px-5 h-16 flex items-center border-b border-slate-200 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setMobileOpen(false);
+            navigate('/');
+          }}
+          className="shrink-0"
+        >
+          <BrandLogo size="sm" showSubtitle />
+        </button>
+      </div>
+
+      <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto" aria-label="Main navigation">
+        {navItems.map(({ to, label, icon: Icon, end }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={end}
+            onClick={() => setMobileOpen(false)}
+            className={({ isActive }) =>
+              `flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                isActive
+                  ? 'bg-[#14532D] text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+              }`
+            }
+          >
+            <Icon className="w-4 h-4 shrink-0" />
+            <span>{label}</span>
+          </NavLink>
+        ))}
+      </nav>
+
+      <div className="p-4 border-t border-slate-200 shrink-0 space-y-3">
+        {branding?.schoolName && (
+          <div className="flex items-center gap-2.5">
+            {isValidLogoSrc(branding.logoDataUrl) && (
+              <img
+                src={branding.logoDataUrl}
+                alt={branding.schoolName}
+                className="w-8 h-8 rounded object-contain border border-slate-200 bg-white shrink-0"
+              />
+            )}
+            <p className="text-xs font-medium text-slate-700 truncate">{branding.schoolName}</p>
+          </div>
+        )}
+        <div className="text-xs text-slate-600 truncate">
+          <p className="font-semibold text-slate-900 truncate">
+            {profile?.displayName || user?.displayName || 'Teacher'}
+          </p>
+          <p className="truncate">{user?.email}</p>
+          <p className="mt-0.5 text-slate-500 capitalize">Role: {isAdmin ? 'Admin' : 'User'}</p>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>Sign Out</span>
+        </button>
+        <p className="pt-2 border-t border-slate-100 text-center text-[11px] text-slate-500">
+          Made by <span className="font-semibold text-[#14532D]">Abdullah Shahid</span>
+        </p>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-[#F8F9FA] text-slate-900">
+      {/* Desktop Sidebar */}
+      <aside className="no-print hidden lg:flex lg:flex-col lg:w-60 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-20">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="no-print fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative w-64 max-w-[82vw] bg-white h-full border-r border-slate-200 z-50">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(false)}
+              className="absolute top-4 right-4 p-1.5 text-slate-500 hover:text-slate-900"
+              aria-label="Close navigation"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            {renderSidebarContent()}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 lg:pl-60 flex flex-col min-w-0">
+        <header className="no-print sticky top-0 z-10 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-md"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-semibold text-slate-900 truncate leading-tight">
+                {title}
+              </h1>
+              {subtitle && (
+                <p className="hidden sm:block text-xs text-slate-500 truncate mt-0.5">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+          </div>
+          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+        </header>
+
+        {user && !user.emailVerified && (
+          <div className="no-print bg-amber-50 border-b border-amber-200 px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+            <span>
+              Please verify your email address ({user.email}) to unlock full admin permissions.
+              {verifyMessage && <span className="ml-2 font-medium">{verifyMessage}</span>}
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleResend}
+                className="underline font-medium hover:text-amber-950 whitespace-nowrap"
+              >
+                Resend link
+              </button>
+              <button
+                type="button"
+                onClick={() => void refreshUser()}
+                className="underline font-medium hover:text-amber-950 whitespace-nowrap"
+              >
+                Refresh status
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 print-container">{children}</main>
+        <footer className="no-print px-4 sm:px-6 lg:px-8 py-3 border-t border-slate-200/80 bg-white/60 text-center text-[11px] text-slate-500">
+          Made by <span className="font-semibold text-[#14532D]">Abdullah Shahid</span>
+        </footer>
+      </div>
+    </div>
+  );
+}

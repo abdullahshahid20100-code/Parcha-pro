@@ -1,0 +1,409 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express, { type Request, type Response } from 'express';
+import { GoogleGenAI } from '@google/genai';
+import { createServer as createViteServer } from 'vite';
+
+dotenv.config();
+
+const geminiClient = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const TOKEN_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+// Ephemeral HMAC key fallback (never hardcoded, never written to disk)
+const signingKey =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : crypto.randomBytes(32).toString('hex');
+
+// In-memory first-run fallback scrypt hash when ADMIN_PANEL_PASSCODE is unset.
+// Once process.env.ADMIN_PANEL_PASSCODE is configured, it always overrides this.
+let claimedSalt: string | null = null;
+let claimedHash: string | null = null;
+
+// Simple in-memory rate limit per IP for passcode attempts
+const attemptBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = attemptBuckets.get(ip);
+  if (!entry || now > entry.resetAt) {
+    attemptBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 10) return false;
+  entry.count += 1;
+  return true;
+}
+
+function getEnvPasscode(): string {
+  return (process.env.ADMIN_PANEL_PASSCODE || '').trim();
+}
+
+function isPasscodeConfigured(): boolean {
+  return getEnvPasscode().length > 0 || Boolean(claimedSalt && claimedHash);
+}
+
+function hashPasscode(passcode: string, saltHex: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(passcode, Buffer.from(saltHex, 'hex'), 64, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived.toString('hex'));
+    });
+  });
+}
+
+function safeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function signAdminToken(): string {
+  const exp = Date.now() + TOKEN_TTL_MS;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = Buffer.from(JSON.stringify({ role: 'admin-gate', exp, nonce })).toString('base64url');
+  const sig = crypto.createHmac('sha256', signingKey).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminToken(token: string | undefined): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', signingKey).update(payload).digest('base64url');
+  if (!safeEqualString(sig, expectedSig)) return false;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return decoded.role === 'admin-gate' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function extractBearer(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  return header.slice(7).trim();
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  const smallJsonParser = express.json({ limit: '16kb' });
+  app.use((req: Request, res: Response, next) => {
+    if (req.path === '/api/extract-questions') {
+      next();
+      return;
+    }
+    smallJsonParser(req, res, next);
+  });
+
+  app.get('/api/admin-status', (req: Request, res: Response) => {
+    const token = extractBearer(req);
+    res.json({
+      configured: isPasscodeConfigured(),
+      source: getEnvPasscode().length > 0 ? 'env' : claimedHash ? 'claimed' : 'none',
+      unlocked: verifyAdminToken(token),
+    });
+  });
+
+  app.post('/api/admin-setup', async (req: Request, res: Response) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+      return;
+    }
+
+    if (isPasscodeConfigured()) {
+      res.status(409).json({ error: 'Admin panel password is already configured.' });
+      return;
+    }
+
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (passcode.length < 4 || passcode.length > 128) {
+      res.status(400).json({ error: 'Password must be between 4 and 128 characters.' });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = await hashPasscode(passcode, salt);
+    claimedSalt = salt;
+    claimedHash = derived;
+
+    res.status(201).json({ token: signAdminToken() });
+  });
+
+  app.post('/api/admin-unlock', async (req: Request, res: Response) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(ip)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+      return;
+    }
+
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (!passcode) {
+      res.status(400).json({ error: 'Please enter the admin password.' });
+      return;
+    }
+
+    const envPasscode = getEnvPasscode();
+    let valid = false;
+
+    if (envPasscode.length > 0) {
+      valid = safeEqualString(passcode, envPasscode);
+    } else if (claimedSalt && claimedHash) {
+      const candidate = await hashPasscode(passcode, claimedSalt);
+      const bufA = Buffer.from(candidate, 'hex');
+      const bufB = Buffer.from(claimedHash, 'hex');
+      valid = bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+    } else {
+      res.status(409).json({ error: 'Admin password has not been set up yet.' });
+      return;
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Incorrect admin password.' });
+      return;
+    }
+
+    res.json({ token: signAdminToken() });
+  });
+
+  // ---------------------------------------------------------------------------
+  // AI Image-to-Questions Extractor (Server-Side Gemini API)
+  // ---------------------------------------------------------------------------
+  const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const MAX_BASE64_LENGTH = 6_500_000; // ~4.8 MB raw image max
+
+  app.post(
+    '/api/extract-questions',
+    express.json({ limit: '10mb' }),
+    async (req: Request, res: Response) => {
+      const ip = req.ip || 'unknown';
+      if (!checkRateLimit(ip)) {
+        res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      const typeHint = typeof req.body?.typeHint === 'string' ? req.body.typeHint.trim() : 'auto';
+      const languageHint =
+        typeof req.body?.languageHint === 'string' ? req.body.languageHint.trim() : 'auto';
+
+      if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+        res.status(400).json({ error: 'Unsupported image format. Upload JPG, PNG, or WebP.' });
+        return;
+      }
+      if (!rawBase64 || rawBase64.length > MAX_BASE64_LENGTH) {
+        res.status(400).json({ error: 'Image is empty or too large. Please choose a smaller photo.' });
+        return;
+      }
+
+      const cleanBase64 = rawBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+
+      const systemInstruction = [
+        'You are an expert OCR and exam-paper extraction assistant for Pakistani schools and academies (Matric/BISE/O-Level/FSc).',
+        'Extract EVERY visible question, MCQ, short question, long question, and English/Urdu grammar item accurately from the provided image.',
+        'Preserve Urdu script verbatim in Nastaliq/Unicode inside questionTextUr (never romanize Urdu).',
+        'Preserve English text verbatim inside questionText.',
+        'If a question is bilingual (both English and Urdu printed), include both fields and set language to "bilingual".',
+        'If a question is only Urdu, set language to "ur" and put the Urdu text in questionTextUr (leave questionText empty or matching).',
+        'If a question is only English, set language to "en" and put the English text in questionText.',
+        'For MCQs: extract exactly 4 options into options[] (clean without "(A)/(B)" prefixes), and set correctOptionIndex (0-3) if an answer is highlighted, ticked, or listed; otherwise use 0.',
+        'Set type accurately: "mcq", "short", "long", "grammar_en", or "grammar_ur".',
+        'Suggest realistic Pakistani board marks: 1 for MCQ, 2 for short/grammar, 5 for long (unless explicit marks are printed in the image).',
+        'Suggest difficulty: "easy", "medium", or "hard".',
+        'If no questions are legible, return an empty array.',
+      ].join(' ');
+
+      const userPrompt = `Extract all exam questions from this image. Type focus hint: ${typeHint}. Language hint: ${languageHint}.`;
+
+      try {
+        const interaction = await geminiClient.interactions.create({
+          model: 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: [
+            {
+              type: 'image',
+              mime_type: mimeType,
+              data: cleanBase64,
+            },
+            {
+              type: 'text',
+              text: userPrompt,
+            },
+          ],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  type: {
+                    type: 'string',
+                    enum: ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'],
+                  },
+                  language: {
+                    type: 'string',
+                    enum: ['en', 'ur', 'bilingual'],
+                  },
+                  questionText: { type: 'string' },
+                  questionTextUr: { type: 'string' },
+                  options: {
+                    type: 'array',
+                    items: { type: 'string' },
+                  },
+                  correctOptionIndex: { type: 'integer' },
+                  answerText: { type: 'string' },
+                  marks: { type: 'number' },
+                  difficulty: {
+                    type: 'string',
+                    enum: ['easy', 'medium', 'hard'],
+                  },
+                },
+                required: ['type', 'language', 'questionText', 'marks', 'difficulty'],
+              },
+            },
+          },
+        });
+
+        const rawJson = interaction.output_text?.trim() || '[]';
+        const parsed = JSON.parse(rawJson);
+        if (!Array.isArray(parsed)) {
+          res.json({ questions: [] });
+          return;
+        }
+
+        const validTypes = new Set(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur']);
+        const validLangs = new Set(['en', 'ur', 'bilingual']);
+        const validDiffs = new Set(['easy', 'medium', 'hard']);
+
+        const normalized = parsed
+          .slice(0, 60)
+          .map((item: Record<string, unknown>) => {
+            const type = validTypes.has(String(item.type)) ? String(item.type) : 'short';
+            const language = validLangs.has(String(item.language)) ? String(item.language) : 'en';
+            const difficulty = validDiffs.has(String(item.difficulty))
+              ? String(item.difficulty)
+              : 'medium';
+            const questionText = String(item.questionText || '').trim().slice(0, 2000);
+            const questionTextUr = String(item.questionTextUr || '').trim().slice(0, 2000);
+            const options =
+              type === 'mcq' && Array.isArray(item.options)
+                ? item.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 500))
+                : [];
+            while (type === 'mcq' && options.length < 4) options.push('');
+            const correctOptionIndex =
+              type === 'mcq'
+                ? Math.min(3, Math.max(0, Number(item.correctOptionIndex) || 0))
+                : undefined;
+            const answerText = String(item.answerText || '').trim().slice(0, 4000);
+            const rawMarks = Number(item.marks);
+            const marks =
+              Number.isFinite(rawMarks) && rawMarks >= 0.5 && rawMarks <= 100
+                ? rawMarks
+                : type === 'mcq'
+                ? 1
+                : type === 'long'
+                ? 5
+                : 2;
+
+            return {
+              type,
+              language,
+              questionText: questionText || questionTextUr,
+              questionTextUr,
+              options,
+              correctOptionIndex,
+              answerText,
+              marks,
+              difficulty,
+            };
+          })
+          .filter((q) => Boolean(q.questionText || q.questionTextUr));
+
+        res.json({ questions: normalized });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to extract questions from image.';
+        console.error('Gemini extraction error:', message);
+        res.status(502).json({
+          error:
+            message.includes('API_KEY') || message.includes('403')
+              ? 'Please check your GEMINI_API_KEY in Settings > Secrets.'
+              : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
+              ? 'AI quota limit reached. Please wait a moment and try again.'
+              : 'Could not read questions from this image. Try a clearer, well-lit photo.',
+        });
+      }
+    }
+  );
+
+  app.use((err: { type?: string; status?: number }, req: Request, res: Response, next: (e?: unknown) => void) => {
+    if (req.path.startsWith('/api/')) {
+      if (err?.type === 'entity.too.large' || err?.status === 413) {
+        res.status(413).json({
+          error: 'Image payload is too large. Please upload a smaller or clearer cropped photo.',
+        });
+        return;
+      }
+      if (err?.type === 'entity.parse.failed' || err?.status === 400) {
+        res.status(400).json({ error: 'Invalid request format.' });
+        return;
+      }
+    }
+    next(err);
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexFile = path.resolve(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Not found');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+void startServer();

@@ -1,0 +1,179 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Public Sans", system-ui, sans-serif;
+  --font-serif-paper: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-urdu: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Alvi Nastaleeq", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-ink: #0f172a;
+  --color-muted: #475569;
+  --color-border-hair: #e2e8f0;
+  --color-canvas: #f8f9fa;
+  --color-brand: #14532d;
+  --color-brand-hover: #166534;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8f9fa;
+    color: #0f172a;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.font-urdu {
+  font-family: var(--font-urdu);
+  line-height: 2.35;
+  letter-spacing: 0;
+}
+
+.font-paper-en {
+  font-family: var(--font-serif-paper);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Exact A4 Exam Paper Sheet (210mm x 297mm at 96dpi = 794px x 1123px) */
+.a4-page-box {
+  width: 794px;
+  height: 1123px;
+  box-sizing: border-box;
+  background: #ffffff;
+  color: #000000;
+  padding: 44px 50px 38px 50px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1), 0 10px 28px rgba(15, 23, 42, 0.08);
+  border: 1px solid #e2e8f0;
+}
+
+.a4-page-measure {
+  width: 694px; /* 794px - 50px left - 50px right */
+  box-sizing: border-box;
+  position: fixed;
+  left: -12000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  background: #ffffff;
+}
+
+.a4-export-host {
+  position: fixed;
+  left: -12000px;
+  top: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* Legacy helpers kept for compatibility */
+.a4-sheet {
+  width: 210mm;
+  min-height: 297mm;
+  background: #ffffff;
+  color: #000000;
+  padding: 14mm 14mm 16mm 14mm;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 8px 28px rgba(15, 23, 42, 0.06);
+  margin: 0 auto;
+}
+
+.a4-sheet-responsive {
+  width: 100%;
+  max-width: 210mm;
+  min-height: 260mm;
+  background: #ffffff;
+  color: #000000;
+  padding: 2rem;
+}
+
+/* Clean Exact A4 Multi-Page Print Layout */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print,
+  .a4-page-measure,
+  .a4-export-host {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-container {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  .a4-scale-outer {
+    width: 210mm !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+  }
+
+  .a4-scale-inner {
+    transform: none !important;
+    width: 210mm !important;
+    gap: 0 !important;
+  }
+
+  .a4-page-box {
+    width: 210mm !important;
+    height: 297mm !important;
+    padding: 11.5mm 13mm 10mm 13mm !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .a4-page-box:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+}

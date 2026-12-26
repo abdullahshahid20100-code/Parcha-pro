@@ -1,0 +1,138 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type UserRole = 'user' | 'admin';
+
+export type LanguageMode = 'en' | 'ur' | 'bilingual';
+
+export type QuestionType = 'mcq' | 'short' | 'long' | 'grammar_en' | 'grammar_ur';
+
+export type DifficultyLevel = 'easy' | 'medium' | 'hard';
+
+export type QuestionVisibility = 'shared' | 'private';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface SchoolBranding {
+  uid: string;
+  schoolName: string;
+  tagline?: string;
+  address: string;
+  phone: string;
+  contactEmail?: string;
+  logoDataUrl?: string;
+  updatedAt?: Timestamp;
+}
+
+export interface AcademicClass {
+  id: string;
+  name: string;
+  code?: string;
+  orderIndex: number;
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Subject {
+  id: string;
+  classId: string;
+  name: string;
+  language: LanguageMode;
+  orderIndex: number;
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Chapter {
+  id: string;
+  classId: string;
+  subjectId: string;
+  chapterNumber: number;
+  title: string;
+  titleUr?: string;
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface Question {
+  id: string;
+  classId: string;
+  subjectId: string;
+  chapterId: string;
+  type: QuestionType;
+  language: LanguageMode;
+  questionText: string;
+  questionTextUr?: string;
+  options?: string[];
+  correctOptionIndex?: number;
+  answerText?: string;
+  marks: number;
+  difficulty: DifficultyLevel;
+  visibility: QuestionVisibility;
+  ownerId: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface PaperQuestionSnapshot {
+  id: string;
+  type: QuestionType;
+  language: LanguageMode;
+  questionText: string;
+  questionTextUr?: string;
+  options?: string[];
+  correctOptionIndex?: number;
+  answerText?: string;
+  marks: number;
+  chapterId?: string;
+}
+
+export interface SavedPaper {
+  id: string;
+  ownerId: string;
+  title: string;
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  chapterIds: string[];
+  chapterNames: string[];
+  examDate: string;
+  timeAllowed: string;
+  totalMarks: number;
+  instructions?: string;
+  language: LanguageMode;
+  includeAnswerKey: boolean;
+  questions: PaperQuestionSnapshot[];
+  previousQuestionIds?: string[];
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export const QUESTION_TYPE_LABELS: Record<QuestionType, { label: string; labelUr: string; short: string }> = {
+  mcq: { label: 'MCQs (Objective)', labelUr: 'معروضی سوالات', short: 'MCQ' },
+  short: { label: 'Short Questions', labelUr: 'مختصر سوالات', short: 'Short' },
+  long: { label: 'Long Questions', labelUr: 'تفصیلی سوالات', short: 'Long' },
+  grammar_en: { label: 'English Grammar', labelUr: 'انگریزی گرامر', short: 'EN Grammar' },
+  grammar_ur: { label: 'Urdu Grammar', labelUr: 'اردو قواعد و انشا', short: 'UR Grammar' },
+};
+
+export const LANGUAGE_LABELS: Record<LanguageMode, string> = {
+  en: 'English',
+  ur: 'Urdu (RTL)',
+  bilingual: 'Bilingual (EN + UR)',
+};
+
+export const BOOTSTRAP_ADMIN_EMAIL = 'abdullahshahid.20100@gmail.com';

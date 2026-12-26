@@ -1,0 +1,1446 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  ArrowDown,
+  ArrowUp,
+  Camera,
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  Loader2,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  Search,
+  Share2,
+  Shuffle,
+  Trash2,
+} from 'lucide-react';
+import { ImageQuestionExtractorModal } from '../components/ImageQuestionExtractorModal.tsx';
+import { Layout } from '../components/Layout.tsx';
+import { PaperPreview, type PaperPreviewHandle } from '../components/PaperPreview.tsx';
+import { QuestionFormModal } from '../components/QuestionFormModal.tsx';
+import { BilingualText } from '../components/UrduText.tsx';
+import { useAuth } from '../contexts/AuthContext.tsx';
+import { buildWhatsAppShareUrl, formatAnswerKeyWhatsAppText } from '../lib/pdfAndShare.ts';
+import {
+  bulkImportQuestions,
+  createQuestion,
+  createSavedPaper,
+  getChapterRotationIds,
+  getSavedPaper,
+  listChapters,
+  listClasses,
+  listQuestions,
+  listSubjects,
+  recordChapterRotationIds,
+  updateSavedPaper,
+  type QuestionInput,
+} from '../lib/dataService.ts';
+import { parseUserFacingError } from '../lib/firebase.ts';
+import {
+  autoGeneratePaperQuestions,
+  computeTotalMarks,
+  toSnapshot,
+  type AutoGenerateCounts,
+} from '../lib/paperGenerator.ts';
+import {
+  QUESTION_TYPE_LABELS,
+  type AcademicClass,
+  type Chapter,
+  type LanguageMode,
+  type PaperQuestionSnapshot,
+  type Question,
+  type QuestionType,
+  type Subject,
+} from '../types/index.ts';
+
+type WorkspaceTab = 'builder' | 'preview';
+
+export function DashboardPage() {
+  const { user, branding, isAdmin } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // Catalog state (live from Firestore)
+  const [classes, setClasses] = useState<AcademicClass[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [questionPool, setQuestionPool] = useState<Question[]>([]);
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [loadingQuestions, setLoadingQuestions] = useState(false);
+
+  // Builder selection state
+  const [editingPaperId, setEditingPaperId] = useState<string | null>(null);
+  const [paperTitle, setPaperTitle] = useState('First Term Examination');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedSubjectId, setSelectedSubjectId] = useState('');
+  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([]);
+  const [examDate, setExamDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [timeAllowed, setTimeAllowed] = useState('2 Hours');
+  const [targetTotalMarks, setTargetTotalMarks] = useState<number>(50);
+  const [instructions, setInstructions] = useState(
+    'Attempt all questions neatly. Overwriting on MCQs is not allowed.'
+  );
+  const [language, setLanguage] = useState<LanguageMode>('bilingual');
+  const [includeAnswerKey, setIncludeAnswerKey] = useState(false);
+
+  // Auto-generate counts
+  const [counts, setCounts] = useState<AutoGenerateCounts>({
+    mcq: 5,
+    short: 4,
+    long: 2,
+    grammar_en: 0,
+    grammar_ur: 0,
+  });
+
+  // Selected paper questions + history of previously generated IDs (non-repeat)
+  const [selectedQuestions, setSelectedQuestions] = useState<PaperQuestionSnapshot[]>([]);
+  const [previousGeneratedIds, setPreviousGeneratedIds] = useState<string[]>([]);
+
+  // UI state
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(
+    searchParams.get('preview') === '1' ? 'preview' : 'builder'
+  );
+  const [bankTypeFilter, setBankTypeFilter] = useState<'all' | QuestionType>('all');
+  const [bankSearch, setBankSearch] = useState('');
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [imageModalOpen, setImageModalOpen] = useState(false);
+  const previewRef = useRef<PaperPreviewHandle>(null);
+  const [pageCounts, setPageCounts] = useState({ paper: 1, answerKey: 1 });
+  const [exporting, setExporting] = useState<null | 'paper' | 'answer' | 'whatsapp'>(null);
+  const [copiedAnswers, setCopiedAnswers] = useState(false);
+  const [generatingPaper, setGeneratingPaper] = useState(false);
+  const [savingPaper, setSavingPaper] = useState(false);
+  const [notice, setNotice] = useState<{
+    tone: 'info' | 'success' | 'error';
+    text: string;
+    whatsappUrl?: string;
+  } | null>(null);
+
+  // Load classes, subjects, chapters from Firestore
+  useEffect(() => {
+    let active = true;
+    async function loadCatalog() {
+      setLoadingCatalog(true);
+      try {
+        const [cls, sub, chap] = await Promise.all([
+          listClasses(false),
+          listSubjects(undefined, false),
+          listChapters(undefined, false),
+        ]);
+        if (!active) return;
+        setClasses(cls);
+        setSubjects(sub);
+        setChapters(chap);
+      } catch (err) {
+        if (!active) return;
+        setNotice({ tone: 'error', text: parseUserFacingError(err) });
+      } finally {
+        if (active) setLoadingCatalog(false);
+      }
+    }
+    void loadCatalog();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load existing saved paper if ?paperId= present
+  useEffect(() => {
+    const paperId = searchParams.get('paperId');
+    if (!paperId || !user) return;
+    let active = true;
+    async function loadExisting() {
+      try {
+        const paper = await getSavedPaper(paperId!);
+        if (!active || !paper) return;
+        setEditingPaperId(paper.id);
+        setPaperTitle(paper.title);
+        setSelectedClassId(paper.classId);
+        setSelectedSubjectId(paper.subjectId);
+        setSelectedChapterIds(paper.chapterIds || []);
+        setExamDate(paper.examDate || '');
+        setTimeAllowed(paper.timeAllowed || '2 Hours');
+        setTargetTotalMarks(paper.totalMarks || 0);
+        setInstructions(paper.instructions || '');
+        setLanguage(paper.language || 'bilingual');
+        setIncludeAnswerKey(Boolean(paper.includeAnswerKey));
+        setSelectedQuestions(paper.questions || []);
+        setPreviousGeneratedIds(paper.previousQuestionIds || []);
+        if (searchParams.get('preview') === '1') {
+          setActiveTab('preview');
+        }
+      } catch (err) {
+        if (!active) return;
+        setNotice({ tone: 'error', text: parseUserFacingError(err) });
+      }
+    }
+    void loadExisting();
+    return () => {
+      active = false;
+    };
+  }, [searchParams, user]);
+
+  // Fetch matching questions whenever class/subject/chapters change
+  const loadMatchingQuestions = useCallback(async () => {
+    if (!user || !selectedClassId || !selectedSubjectId) {
+      setQuestionPool([]);
+      return;
+    }
+    setLoadingQuestions(true);
+    try {
+      const qs = await listQuestions(user.uid, isAdmin, {
+        classId: selectedClassId,
+        subjectId: selectedSubjectId,
+        chapterIds: selectedChapterIds.length > 0 ? selectedChapterIds : undefined,
+      });
+      setQuestionPool(qs);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setLoadingQuestions(false);
+    }
+  }, [user, isAdmin, selectedClassId, selectedSubjectId, selectedChapterIds]);
+
+  useEffect(() => {
+    void loadMatchingQuestions();
+  }, [loadMatchingQuestions]);
+
+  const availableSubjects = useMemo(
+    () => subjects.filter((s) => s.classId === selectedClassId),
+    [subjects, selectedClassId]
+  );
+
+  const availableChapters = useMemo(
+    () => chapters.filter((c) => c.subjectId === selectedSubjectId),
+    [chapters, selectedSubjectId]
+  );
+
+  const selectedClassName = classes.find((c) => c.id === selectedClassId)?.name || '';
+  const selectedSubjectName = subjects.find((s) => s.id === selectedSubjectId)?.name || '';
+  const selectedChapterNames = useMemo(
+    () =>
+      selectedChapterIds
+        .map((id) => chapters.find((c) => c.id === id)?.title)
+        .filter((t): t is string => Boolean(t)),
+    [selectedChapterIds, chapters]
+  );
+
+  const computedMarks = useMemo(() => computeTotalMarks(selectedQuestions), [selectedQuestions]);
+  const selectedIdsSet = useMemo(
+    () => new Set(selectedQuestions.map((q) => q.id)),
+    [selectedQuestions]
+  );
+
+  const handleClassChange = (nextClassId: string) => {
+    setSelectedClassId(nextClassId);
+    setSelectedSubjectId('');
+    setSelectedChapterIds([]);
+    setNotice(null);
+  };
+
+  const handleSubjectChange = (nextSubjectId: string) => {
+    setSelectedSubjectId(nextSubjectId);
+    setSelectedChapterIds([]);
+    const subj = subjects.find((s) => s.id === nextSubjectId);
+    if (subj) setLanguage(subj.language);
+    setNotice(null);
+  };
+
+  const toggleChapter = (chapterId: string) => {
+    setSelectedChapterIds((prev) =>
+      prev.includes(chapterId) ? prev.filter((id) => id !== chapterId) : [...prev, chapterId]
+    );
+  };
+
+  const handleAutoGenerate = async () => {
+    if (questionPool.length === 0) {
+      setNotice({
+        tone: 'error',
+        text: 'No matching questions found in the database for this selection. Add questions in the Admin Panel or scan a photo below.',
+      });
+      return;
+    }
+
+    const totalRequested =
+      counts.mcq + counts.short + counts.long + counts.grammar_en + counts.grammar_ur;
+    if (totalRequested === 0) {
+      setNotice({ tone: 'error', text: 'Enter at least 1 question count to auto-generate a paper.' });
+      return;
+    }
+
+    setGeneratingPaper(true);
+    try {
+      const targetChapters =
+        selectedChapterIds.length > 0
+          ? selectedChapterIds
+          : Array.from(new Set(questionPool.map((q) => q.chapterId)));
+
+      // Fetch shared rotation history so consecutive papers (and papers generated
+      // by other users on the same chapter) avoid repeating recent questions.
+      const sharedUsedIds =
+        selectedSubjectId && targetChapters.length > 0
+          ? await getChapterRotationIds(selectedSubjectId, targetChapters)
+          : new Set<string>();
+
+      const excludeSet = new Set<string>([
+        ...sharedUsedIds,
+        ...previousGeneratedIds,
+        ...selectedQuestions.map((q) => q.id),
+      ]);
+
+      const result = autoGeneratePaperQuestions(questionPool, counts, excludeSet);
+      if (result.questions.length === 0) {
+        setNotice({ tone: 'error', text: 'No questions matched the requested section types.' });
+        return;
+      }
+
+      const newIds = result.questions.map((q) => q.id);
+      setSelectedQuestions(result.questions);
+      setPreviousGeneratedIds(newIds);
+      setTargetTotalMarks(computeTotalMarks(result.questions));
+
+      // Record newly picked IDs back to shared chapter rotation
+      const pickedByChapter = new Map<string, string[]>();
+      const chapterPoolSizes = new Map<string, number>();
+      questionPool.forEach((q) => {
+        chapterPoolSizes.set(q.chapterId, (chapterPoolSizes.get(q.chapterId) || 0) + 1);
+      });
+      result.questions.forEach((q) => {
+        if (!q.chapterId) return;
+        const arr = pickedByChapter.get(q.chapterId) || [];
+        arr.push(q.id);
+        pickedByChapter.set(q.chapterId, arr);
+      });
+      if (selectedClassId && selectedSubjectId) {
+        void recordChapterRotationIds(
+          selectedClassId,
+          selectedSubjectId,
+          pickedByChapter,
+          chapterPoolSizes
+        );
+      }
+
+      const parts: string[] = [`Generated ${result.questions.length} fresh questions.`];
+      if (sharedUsedIds.size > 0 && result.excludedReusedCount === 0) {
+        parts.push(`Avoided ${sharedUsedIds.size} recently used question(s) from this chapter.`);
+      }
+      if (result.excludedReusedCount > 0) {
+        parts.push(
+          `${result.excludedReusedCount} item(s) were cycled back because all unique questions were recently used.`
+        );
+      }
+      if (result.shortfalls.length > 0) {
+        const detail = result.shortfalls
+          .map((s) => `${QUESTION_TYPE_LABELS[s.type].short}: ${s.available}/${s.requested}`)
+          .join(', ');
+        parts.push(`Bank shortfall (${detail}).`);
+      }
+      setNotice({ tone: result.shortfalls.length > 0 ? 'info' : 'success', text: parts.join(' ') });
+    } finally {
+      setGeneratingPaper(false);
+    }
+  };
+
+  const toggleQuestionSelection = (q: Question) => {
+    setSelectedQuestions((prev) => {
+      const exists = prev.some((item) => item.id === q.id);
+      if (exists) return prev.filter((item) => item.id !== q.id);
+      return [...prev, toSnapshot(q)];
+    });
+  };
+
+  const moveQuestion = (index: number, direction: -1 | 1) => {
+    setSelectedQuestions((prev) => {
+      const next = [...prev];
+      const target = index + direction;
+      if (target < 0 || target >= next.length) return prev;
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
+
+  const swapQuestion = (index: number) => {
+    const current = selectedQuestions[index];
+    if (!current) return;
+    const candidates = questionPool.filter(
+      (q) => q.type === current.type && q.id !== current.id && !selectedIdsSet.has(q.id)
+    );
+    if (candidates.length === 0) {
+      setNotice({
+        tone: 'info',
+        text: `No other unused ${QUESTION_TYPE_LABELS[current.type].short} question is available in the current chapter selection.`,
+      });
+      return;
+    }
+    const replacement = candidates[Math.floor(Math.random() * candidates.length)];
+    setSelectedQuestions((prev) => {
+      const next = [...prev];
+      next[index] = toSnapshot(replacement);
+      return next;
+    });
+    setNotice({ tone: 'success', text: 'Question swapped with another item from the bank.' });
+  };
+
+  const updateQuestionMarks = (index: number, nextMarks: number) => {
+    setSelectedQuestions((prev) => {
+      const next = [...prev];
+      next[index] = { ...next[index], marks: Math.max(0.5, nextMarks || 0.5) };
+      return next;
+    });
+  };
+
+  const removeQuestion = (index: number) => {
+    setSelectedQuestions((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSaveCustomQuestion = async (input: QuestionInput) => {
+    if (!user) return;
+    const newId = await createQuestion(user.uid, {
+      ...input,
+      visibility: isAdmin ? input.visibility : 'private',
+    });
+    const created: Question = {
+      id: newId,
+      ...input,
+      visibility: isAdmin ? input.visibility : 'private',
+      ownerId: user.uid,
+    };
+    setQuestionPool((prev) => [created, ...prev]);
+    setSelectedQuestions((prev) => [...prev, toSnapshot(created)]);
+    setNotice({ tone: 'success', text: 'Custom question saved to database and added to paper.' });
+  };
+
+  const handleImageExtractCommit = async (items: QuestionInput[]) => {
+    if (!user) return;
+    const sanitized = items.map((item) => ({
+      ...item,
+      visibility: isAdmin ? item.visibility : ('private' as const),
+    }));
+    const res = await bulkImportQuestions(user.uid, sanitized);
+    if (res.created.length === 0) {
+      throw new Error('Could not save extracted questions. Check your permissions and try again.');
+    }
+    setQuestionPool((prev) => [...res.created, ...prev]);
+    setSelectedQuestions((prev) => [...prev, ...res.created.map(toSnapshot)]);
+    setNotice({
+      tone: res.failed > 0 ? 'info' : 'success',
+      text: `Extracted & added ${res.created.length} question(s) directly to your paper and saved to database.`,
+    });
+  };
+
+  const handleSavePaper = async () => {
+    if (!user) return;
+    if (!selectedClassId || !selectedSubjectId) {
+      setNotice({ tone: 'error', text: 'Please select a Class and Subject before saving.' });
+      return;
+    }
+    if (!paperTitle.trim()) {
+      setNotice({ tone: 'error', text: 'Please enter a paper title.' });
+      return;
+    }
+    if (selectedQuestions.length === 0) {
+      setNotice({ tone: 'error', text: 'Select or generate at least one question before saving.' });
+      return;
+    }
+
+    setSavingPaper(true);
+    setNotice(null);
+    try {
+      const payload = {
+        title: paperTitle.trim(),
+        classId: selectedClassId,
+        className: selectedClassName,
+        subjectId: selectedSubjectId,
+        subjectName: selectedSubjectName,
+        chapterIds: selectedChapterIds,
+        chapterNames: selectedChapterNames,
+        examDate,
+        timeAllowed,
+        totalMarks: computedMarks || targetTotalMarks,
+        instructions,
+        language,
+        includeAnswerKey,
+        questions: selectedQuestions,
+        previousQuestionIds: previousGeneratedIds,
+      };
+      if (editingPaperId) {
+        await updateSavedPaper(editingPaperId, payload);
+        setNotice({ tone: 'success', text: 'Paper updated in Saved Papers.' });
+      } else {
+        const id = await createSavedPaper(user.uid, payload);
+        setEditingPaperId(id);
+        setSearchParams({ paperId: id });
+        setNotice({ tone: 'success', text: 'Paper saved to Saved Papers.' });
+      }
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setSavingPaper(false);
+    }
+  };
+
+  const handlePrint = () => {
+    setActiveTab('preview');
+    window.setTimeout(() => window.print(), 180);
+  };
+
+  const handlePageCountChange = useCallback((paper: number, answerKey: number) => {
+    setPageCounts((prev) =>
+      prev.paper === paper && prev.answerKey === answerKey ? prev : { paper, answerKey }
+    );
+  }, []);
+
+  const answerKeyWhatsAppUrl = useMemo(() => {
+    const text = formatAnswerKeyWhatsAppText({
+      branding,
+      title: paperTitle,
+      className: selectedClassName,
+      subjectName: selectedSubjectName,
+      examDate,
+      totalMarks: computedMarks || targetTotalMarks,
+      questions: selectedQuestions,
+    });
+    return buildWhatsAppShareUrl(text);
+  }, [
+    branding,
+    paperTitle,
+    selectedClassName,
+    selectedSubjectName,
+    examDate,
+    computedMarks,
+    targetTotalMarks,
+    selectedQuestions,
+  ]);
+
+  const handleDownloadPaperPdf = async () => {
+    if (selectedQuestions.length === 0) {
+      setNotice({ tone: 'error', text: 'Add at least one question before downloading PDF.' });
+      return;
+    }
+    setExporting('paper');
+    setNotice(null);
+    try {
+      await previewRef.current?.downloadPaperPdf();
+      setNotice({
+        tone: 'success',
+        text: `Downloaded ${pageCounts.paper} A4 page(s) as PDF.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not generate Paper PDF.',
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleDownloadAnswerKeyPdf = async () => {
+    if (selectedQuestions.length === 0) {
+      setNotice({ tone: 'error', text: 'Add at least one question before downloading the Answer Key.' });
+      return;
+    }
+    setExporting('answer');
+    setNotice(null);
+    try {
+      await previewRef.current?.downloadAnswerKeyPdf();
+      setNotice({
+        tone: 'success',
+        text: 'Answer Key PDF downloaded separately.',
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not generate Answer Key PDF.',
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleWhatsAppShare = async () => {
+    if (selectedQuestions.length === 0) {
+      setNotice({ tone: 'error', text: 'Add at least one question before sharing the Answer Key.' });
+      return;
+    }
+    setExporting('whatsapp');
+    setNotice(null);
+    try {
+      const outcome = await previewRef.current?.shareAnswerKeyWhatsApp();
+      if (outcome === 'open-link') {
+        const a = document.createElement('a');
+        a.href = answerKeyWhatsAppUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setNotice({
+          tone: 'info',
+          text: 'Answer Key prepared for WhatsApp. If WhatsApp did not open automatically, tap the link.',
+          whatsappUrl: answerKeyWhatsAppUrl,
+        });
+      }
+    } catch {
+      setNotice({
+        tone: 'info',
+        text: 'Tap below to share the Answer Key directly on WhatsApp.',
+        whatsappUrl: answerKeyWhatsAppUrl,
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleCopyAnswerKey = async () => {
+    const text = previewRef.current?.getAnswerKeyText() || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAnswers(true);
+      window.setTimeout(() => setCopiedAnswers(false), 2000);
+    } catch {
+      setNotice({
+        tone: 'error',
+        text: 'Clipboard access was blocked. Use the WhatsApp share button instead.',
+      });
+    }
+  };
+
+  const filteredPool = useMemo(() => {
+    const q = bankSearch.trim().toLowerCase();
+    return questionPool.filter((item) => {
+      if (bankTypeFilter !== 'all' && item.type !== bankTypeFilter) return false;
+      if (!q) return true;
+      return (
+        item.questionText.toLowerCase().includes(q) ||
+        (item.questionTextUr || '').toLowerCase().includes(q)
+      );
+    });
+  }, [questionPool, bankTypeFilter, bankSearch]);
+
+  const poolCountsByType = useMemo(() => {
+    const map: Record<QuestionType, number> = {
+      mcq: 0,
+      short: 0,
+      long: 0,
+      grammar_en: 0,
+      grammar_ur: 0,
+    };
+    questionPool.forEach((q) => {
+      map[q.type] += 1;
+    });
+    return map;
+  }, [questionPool]);
+
+  return (
+    <Layout
+      title="Paper Builder"
+      subtitle={
+        editingPaperId
+          ? `Editing saved paper · ${selectedQuestions.length} questions · ${computedMarks} marks`
+          : `Build, auto-generate, save, and print A4 examination papers`
+      }
+      actions={
+        <div className="flex items-center gap-2">
+          <div className="hidden sm:flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setActiveTab('builder')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                activeTab === 'builder'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Builder
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('preview')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                activeTab === 'preview'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              A4 Preview
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={savingPaper}
+            onClick={() => void handleSavePaper()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors disabled:opacity-60 whitespace-nowrap"
+          >
+            {savingPaper ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span>{editingPaperId ? 'Update' : 'Save'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('preview')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>A4 PDF / Share</span>
+          </button>
+        </div>
+      }
+    >
+      {/* Mobile View Switcher */}
+      <div className="no-print sm:hidden mb-4 flex items-center p-1 bg-slate-100 rounded-md border border-slate-200">
+        <button
+          type="button"
+          onClick={() => setActiveTab('builder')}
+          className={`flex-1 py-1.5 text-xs font-medium rounded ${
+            activeTab === 'builder' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+          }`}
+        >
+          Builder
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('preview')}
+          className={`flex-1 py-1.5 text-xs font-medium rounded ${
+            activeTab === 'preview' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+          }`}
+        >
+          A4 Preview
+        </button>
+      </div>
+
+      {notice && (
+        <div
+          className={`no-print mb-5 px-4 py-3 text-xs rounded-md border flex flex-wrap items-center justify-between gap-3 ${
+            notice.tone === 'error'
+              ? 'bg-red-50 text-red-800 border-red-200'
+              : notice.tone === 'success'
+              ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+              : 'bg-slate-100 text-slate-800 border-slate-200'
+          }`}
+        >
+          <span className="flex-1 min-w-[200px]">{notice.text}</span>
+          <div className="flex items-center gap-3 shrink-0">
+            {notice.whatsappUrl && (
+              <a
+                href={notice.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-[#15803D] underline whitespace-nowrap"
+              >
+                Open WhatsApp
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="text-xs underline whitespace-nowrap"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'preview' ? (
+        <div className="space-y-4">
+          <div className="no-print max-w-[794px] mx-auto bg-white border border-slate-200 rounded-lg p-3.5 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-slate-700 tabular-nums">
+                <span className="font-semibold text-slate-900">
+                  Paper: {pageCounts.paper} A4 {pageCounts.paper === 1 ? 'Sheet' : 'Sheets'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Answer Key: {pageCounts.answerKey} {pageCounts.answerKey === 1 ? 'Sheet' : 'Sheets'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{selectedQuestions.length} Questions</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-slate-900">{computedMarks} Marks</span>
+              </div>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
+                <input
+                  type="checkbox"
+                  checked={includeAnswerKey}
+                  onChange={(e) => setIncludeAnswerKey(e.target.checked)}
+                  className="accent-[#14532D] w-4 h-4 rounded"
+                />
+                <span>Show Answer Key below paper</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={exporting !== null || selectedQuestions.length === 0}
+                onClick={() => void handleDownloadPaperPdf()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {exporting === 'paper' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>Download Paper PDF</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={exporting !== null || selectedQuestions.length === 0}
+                onClick={() => void handleDownloadAnswerKeyPdf()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200/80 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {exporting === 'answer' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="w-3.5 h-3.5" />
+                )}
+                <span>Download Answer Key PDF</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={exporting !== null || selectedQuestions.length === 0}
+                onClick={() => void handleWhatsAppShare()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#16A34A] rounded-md hover:bg-[#15803D] transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {exporting === 'whatsapp' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>WhatsApp Answer Key</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectedQuestions.length === 0}
+                onClick={() => void handleCopyAnswerKey()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {copiedAnswers ? (
+                  <Check className="w-3.5 h-3.5 text-[#14532D]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedAnswers ? 'Copied' : 'Copy Key'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print</span>
+              </button>
+            </div>
+          </div>
+
+          <PaperPreview
+            ref={previewRef}
+            branding={branding}
+            title={paperTitle}
+            className={selectedClassName}
+            subjectName={selectedSubjectName}
+            chapterNames={selectedChapterNames}
+            examDate={examDate}
+            timeAllowed={timeAllowed}
+            totalMarks={computedMarks || targetTotalMarks}
+            instructions={instructions}
+            language={language}
+            includeAnswerKey={includeAnswerKey}
+            questions={selectedQuestions}
+            onPageCountChange={handlePageCountChange}
+          />
+        </div>
+      ) : (
+        <div className="max-w-7xl space-y-6">
+          {/* Paper Configuration Card */}
+          <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <h2 className="text-sm font-semibold text-slate-900">1. Paper Setup &amp; Syllabus</h2>
+              <div className="text-xs text-slate-600 tabular-nums">
+                Selected Marks: <strong className="text-slate-900">{computedMarks}</strong>
+                {targetTotalMarks > 0 && ` / Target: ${targetTotalMarks}`}
+              </div>
+            </div>
+
+            {loadingCatalog ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-sm text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Loading classes and curriculum...</span>
+              </div>
+            ) : classes.length === 0 ? (
+              <div className="py-8 px-4 text-center border border-dashed border-slate-300 rounded-md">
+                <p className="text-sm font-medium text-slate-800">
+                  No classes have been added to the database yet.
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {isAdmin
+                    ? 'Open the Admin Panel to add Classes, Subjects, Chapters, and Question Bank items.'
+                    : 'An administrator must configure Classes, Subjects, and Questions before building papers.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Paper Title
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={paperTitle}
+                      onChange={(e) => setPaperTitle(e.target.value)}
+                      placeholder="e.g., First Term Examination 2026"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
+                    <select
+                      value={selectedClassId}
+                      onChange={(e) => handleClassChange(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#14532D]"
+                    >
+                      <option value="">Select Class</option>
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                    <select
+                      value={selectedSubjectId}
+                      onChange={(e) => handleSubjectChange(e.target.value)}
+                      disabled={!selectedClassId}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#14532D] disabled:bg-slate-50"
+                    >
+                      <option value="">Select Subject</option>
+                      {availableSubjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Chapter Multi-Select */}
+                {selectedSubjectId && (
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="text-xs font-medium text-slate-700">
+                        Chapters (select one or multiple — leave empty for all chapters)
+                      </label>
+                      {availableChapters.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedChapterIds(
+                              selectedChapterIds.length === availableChapters.length
+                                ? []
+                                : availableChapters.map((c) => c.id)
+                            )
+                          }
+                          className="text-xs text-[#14532D] hover:underline"
+                        >
+                          {selectedChapterIds.length === availableChapters.length
+                            ? 'Clear all'
+                            : 'Select all'}
+                        </button>
+                      )}
+                    </div>
+                    {availableChapters.length === 0 ? (
+                      <p className="text-xs text-slate-500 italic">
+                        No chapters added for this subject yet.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {availableChapters.map((ch) => {
+                          const checked = selectedChapterIds.includes(ch.id);
+                          return (
+                            <label
+                              key={ch.id}
+                              className={`flex items-start gap-2.5 px-3 py-2 text-xs border rounded-md cursor-pointer transition-colors ${
+                                checked
+                                  ? 'border-[#14532D] bg-emerald-50/50 text-slate-900'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleChapter(ch.id)}
+                                className="mt-0.5 accent-[#14532D] shrink-0"
+                              />
+                              <span className="min-w-0">
+                                <span className="font-semibold">Ch {ch.chapterNumber}:</span>{' '}
+                                {ch.title}
+                                {ch.titleUr && (
+                                  <span dir="rtl" className="block font-urdu text-xs text-slate-600">
+                                    {ch.titleUr}
+                                  </span>
+                                )}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Paper Metadata */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Exam Date
+                    </label>
+                    <input
+                      type="date"
+                      value={examDate}
+                      onChange={(e) => setExamDate(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Time Allowed
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={timeAllowed}
+                      onChange={(e) => setTimeAllowed(e.target.value)}
+                      placeholder="2 Hours"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Target Marks
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      value={targetTotalMarks}
+                      onChange={(e) => setTargetTotalMarks(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Paper Language
+                    </label>
+                    <select
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value as LanguageMode)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#14532D]"
+                    >
+                      <option value="en">English</option>
+                      <option value="ur">Urdu (RTL)</option>
+                      <option value="bilingual">Bilingual (EN + UR)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* General Instructions */}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    General Instructions (printed below header)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={1200}
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                  />
+                </div>
+
+                {/* Auto Generate Bar */}
+                <div className="pt-4 border-t border-slate-200 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1">
+                    {(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).map(
+                      (typeKey) => (
+                        <div key={typeKey}>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            {QUESTION_TYPE_LABELS[typeKey].short}{' '}
+                            <span className="text-slate-400 tabular-nums">
+                              ({poolCountsByType[typeKey]})
+                            </span>
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={counts[typeKey]}
+                            onChange={(e) =>
+                              setCounts((prev) => ({
+                                ...prev,
+                                [typeKey]: Math.max(0, Number(e.target.value) || 0),
+                              }))
+                            }
+                            className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                          />
+                        </div>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!selectedClassId || !selectedSubjectId || loadingQuestions || generatingPaper}
+                    onClick={() => void handleAutoGenerate()}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {generatingPaper ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Shuffle className="w-4 h-4" />
+                    )}
+                    <span>
+                      {generatingPaper
+                        ? 'Generating...'
+                        : previousGeneratedIds.length > 0
+                        ? 'Regenerate Fresh Paper'
+                        : 'Auto Generate Paper'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Selected Paper Questions (Reorder / Swap / Remove) */}
+          <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  2. Selected Paper Questions ({selectedQuestions.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Reorder, swap with another bank item, adjust marks, or remove before saving/printing.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 text-xs">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={includeAnswerKey}
+                    onChange={(e) => setIncludeAnswerKey(e.target.checked)}
+                    className="accent-[#14532D]"
+                  />
+                  <span>Answer Key</span>
+                </label>
+                {selectedQuestions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedQuestions([])}
+                    className="text-red-700 hover:underline whitespace-nowrap"
+                  >
+                    Clear All
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {selectedQuestions.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500">
+                No questions selected yet. Use Auto Generate above or check questions in the Question Bank below.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-200">
+                {selectedQuestions.map((q, idx) => (
+                  <div
+                    key={`${q.id}-${idx}`}
+                    className="py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums w-6 pt-0.5 shrink-0">
+                        {idx + 1}.
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs text-slate-500">
+                          {QUESTION_TYPE_LABELS[q.type].label}
+                          <span aria-hidden="true"> · </span>
+                          {q.language === 'ur' ? 'Urdu' : q.language === 'bilingual' ? 'Bilingual' : 'English'}
+                        </div>
+                        <BilingualText
+                          text={q.questionText}
+                          textUr={q.questionTextUr}
+                          language={q.language}
+                          className="text-sm text-slate-900"
+                          urduClassName="text-base text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 pl-9 sm:pl-0">
+                      <div className="flex items-center gap-1 mr-1">
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={100}
+                          step={0.5}
+                          value={q.marks}
+                          onChange={(e) => updateQuestionMarks(idx, Number(e.target.value))}
+                          className="w-16 px-2 py-1 text-xs text-right border border-slate-300 rounded tabular-nums"
+                          aria-label="Question marks"
+                        />
+                        <span className="text-[11px] text-slate-500">m</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveQuestion(idx, -1)}
+                        className="p-1.5 text-slate-600 hover:bg-slate-100 rounded disabled:opacity-30"
+                        title="Move up"
+                        aria-label="Move up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === selectedQuestions.length - 1}
+                        onClick={() => moveQuestion(idx, 1)}
+                        className="p-1.5 text-slate-600 hover:bg-slate-100 rounded disabled:opacity-30"
+                        title="Move down"
+                        aria-label="Move down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => swapQuestion(idx)}
+                        className="p-1.5 text-slate-600 hover:bg-emerald-50 hover:text-[#14532D] rounded"
+                        title="Swap with another matching question"
+                        aria-label="Swap question"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeQuestion(idx)}
+                        className="p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 rounded"
+                        title="Remove question"
+                        aria-label="Remove question"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Matching Database Question Bank Browser */}
+          <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  3. Matching Questions from Database ({filteredPool.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Manually check or uncheck questions, or add a custom question saved straight to your bank.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={chapters.length === 0}
+                  onClick={() => setImageModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Scan Image to Paper</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={classes.length === 0}
+                  onClick={() => setCustomModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#14532D] bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Custom Question</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
+                {(
+                  [
+                    { k: 'all', label: 'All' },
+                    { k: 'mcq', label: 'MCQs' },
+                    { k: 'short', label: 'Short' },
+                    { k: 'long', label: 'Long' },
+                    { k: 'grammar_en', label: 'EN Grammar' },
+                    { k: 'grammar_ur', label: 'UR Grammar' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.k}
+                    type="button"
+                    onClick={() => setBankTypeFilter(tab.k)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      bankTypeFilter === tab.k
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={bankSearch}
+                  onChange={(e) => setBankSearch(e.target.value)}
+                  placeholder="Filter questions..."
+                  className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                />
+              </div>
+            </div>
+
+            {!selectedClassId || !selectedSubjectId ? (
+              <p className="py-10 text-center text-sm text-slate-500">
+                Select a Class and Subject above to load matching questions from the database.
+              </p>
+            ) : loadingQuestions ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-sm text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Fetching questions...</span>
+              </div>
+            ) : filteredPool.length === 0 ? (
+              <div className="py-10 text-center text-sm text-slate-500">
+                No matching questions found for this selection.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 max-h-[520px] overflow-y-auto pr-1">
+                {filteredPool.map((q) => {
+                  const isSelected = selectedIdsSet.has(q.id);
+                  const ch = chapters.find((c) => c.id === q.chapterId);
+                  return (
+                    <label
+                      key={q.id}
+                      className={`py-3 px-2 flex items-start gap-3 cursor-pointer transition-colors hover:bg-slate-50 ${
+                        isSelected ? 'bg-emerald-50/40' : ''
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleQuestionSelection(q)}
+                        className="mt-1 accent-[#14532D] w-4 h-4 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs text-slate-500">
+                          {QUESTION_TYPE_LABELS[q.type].short}
+                          {ch && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              Ch {ch.chapterNumber}
+                            </>
+                          )}
+                          <span aria-hidden="true"> · </span>
+                          <span className="tabular-nums">{q.marks}m</span>
+                          <span aria-hidden="true"> · </span>
+                          <span className="capitalize">{q.difficulty}</span>
+                          {q.visibility === 'private' && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="text-[#14532D] font-medium">Custom</span>
+                            </>
+                          )}
+                        </div>
+                        <BilingualText
+                          text={q.questionText}
+                          textUr={q.questionTextUr}
+                          language={q.language}
+                          className="text-sm text-slate-900"
+                          urduClassName="text-base text-slate-900"
+                        />
+                        {q.type === 'mcq' && q.options && q.options.length > 0 && (
+                          <div
+                            dir={q.language === 'ur' ? 'rtl' : 'ltr'}
+                            className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-slate-600 pt-0.5"
+                          >
+                            {q.options.map((opt, idx) => (
+                              <span
+                                key={idx}
+                                className={
+                                  idx === q.correctOptionIndex
+                                    ? 'font-semibold text-[#14532D]'
+                                    : ''
+                                }
+                              >
+                                ({['A', 'B', 'C', 'D'][idx]}) {opt}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      <QuestionFormModal
+        open={customModalOpen}
+        onClose={() => setCustomModalOpen(false)}
+        onSave={handleSaveCustomQuestion}
+        classes={classes}
+        subjects={subjects}
+        chapters={chapters}
+        defaultClassId={selectedClassId}
+        defaultSubjectId={selectedSubjectId}
+        defaultChapterId={selectedChapterIds[0] || ''}
+        allowVisibilityToggle={isAdmin}
+        defaultVisibility={isAdmin ? 'shared' : 'private'}
+        modalTitle="Add Custom Question"
+      />
+
+      <ImageQuestionExtractorModal
+        open={imageModalOpen}
+        onClose={() => setImageModalOpen(false)}
+        onCommit={handleImageExtractCommit}
+        classes={classes}
+        subjects={subjects}
+        chapters={chapters}
+        defaultClassId={selectedClassId}
+        defaultSubjectId={selectedSubjectId}
+        defaultChapterId={selectedChapterIds[0] || ''}
+        allowVisibilityToggle={isAdmin}
+        defaultVisibility={isAdmin ? 'shared' : 'private'}
+        commitLabel="Save & Add to Paper"
+      />
+    </Layout>
+  );
+}
