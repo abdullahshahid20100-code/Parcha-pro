@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
+import { DeviceLimitGate } from './components/DeviceLimitGate.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthProvider, useAuth } from './contexts/AuthContext.tsx';
 import { AdminPage } from './pages/AdminPage.tsx';
@@ -23,9 +24,10 @@ function FullPageLoader() {
 }
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, authReady } = useAuth();
+  const { user, authReady, deviceLimitBlocked } = useAuth();
   if (!authReady) return <FullPageLoader />;
   if (!user) return <Navigate to="/login" replace />;
+  if (deviceLimitBlocked) return <DeviceLimitGate />;
   return <>{children}</>;
 }
 

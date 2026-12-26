@@ -253,8 +253,8 @@ export function LandingPage() {
               Choose the plan that fits your school or academy.
             </h2>
             <p className="mt-2 text-sm text-slate-600">
-              Start free for 30 days (5 papers max). Upgrade anytime to remove ParchaPro branding,
-              add multiple schools on one email, and generate more papers every day.
+              Start free for 30 days (5 papers max). Click any paid plan to pay via JazzCash and
+              send your screenshot on WhatsApp for quick activation.
             </p>
           </div>
           <PlansGrid ctaTo={user ? '/plans' : '/login?mode=signup'} />

@@ -27,7 +27,9 @@ import {
   type SchoolBranding,
   type SectionAttemptCounts,
   type Subject,
+  type UserDevice,
   type UserProfile,
+  type UserUsage,
 } from '../types/index.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -219,12 +221,7 @@ export async function setUserPlan(uid: string, plan: 'free' | 'basic' | 'premium
 // -----------------------------------------------------------------------------
 // Paper Generation Usage Counters
 // -----------------------------------------------------------------------------
-export async function getUserUsage(uid: string): Promise<{
-  uid: string;
-  totalGenerated: number;
-  dailyDate: string;
-  dailyCount: number;
-} | null> {
+export async function getUserUsage(uid: string): Promise<UserUsage | null> {
   const path = `userUsage/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'userUsage', uid));
@@ -234,21 +231,23 @@ export async function getUserUsage(uid: string): Promise<{
       totalGenerated?: number;
       dailyDate?: string;
       dailyCount?: number;
+      monthlyKey?: string;
+      monthlyCount?: number;
     };
     return {
       uid: data.uid || uid,
       totalGenerated: Number(data.totalGenerated) || 0,
       dailyDate: String(data.dailyDate || ''),
       dailyCount: Number(data.dailyCount) || 0,
+      monthlyKey: data.monthlyKey ? String(data.monthlyKey) : undefined,
+      monthlyCount: typeof data.monthlyCount === 'number' ? data.monthlyCount : undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-export async function listAllUserUsage(): Promise<
-  Array<{ uid: string; totalGenerated: number; dailyDate: string; dailyCount: number }>
-> {
+export async function listAllUserUsage(): Promise<UserUsage[]> {
   const path = 'userUsage';
   try {
     const snap = await getDocs(query(collection(db, path), limit(200)));
@@ -258,12 +257,16 @@ export async function listAllUserUsage(): Promise<
         totalGenerated?: number;
         dailyDate?: string;
         dailyCount?: number;
+        monthlyKey?: string;
+        monthlyCount?: number;
       };
       return {
         uid: data.uid || d.id,
         totalGenerated: Number(data.totalGenerated) || 0,
         dailyDate: String(data.dailyDate || ''),
         dailyCount: Number(data.dailyCount) || 0,
+        monthlyKey: data.monthlyKey ? String(data.monthlyKey) : undefined,
+        monthlyCount: typeof data.monthlyCount === 'number' ? data.monthlyCount : undefined,
       };
     });
   } catch (error) {
@@ -271,14 +274,10 @@ export async function listAllUserUsage(): Promise<
   }
 }
 
-export async function incrementPaperUsage(uid: string): Promise<{
-  uid: string;
-  totalGenerated: number;
-  dailyDate: string;
-  dailyCount: number;
-}> {
+export async function incrementPaperUsage(uid: string): Promise<UserUsage> {
   const path = `userUsage/${uid}`;
   const today = new Date().toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
   const ref = doc(db, 'userUsage', uid);
   try {
     const snap = await getDoc(ref);
@@ -288,14 +287,25 @@ export async function incrementPaperUsage(uid: string): Promise<{
         totalGenerated: 1,
         dailyDate: today,
         dailyCount: 1,
+        monthlyKey: month,
+        monthlyCount: 1,
         updatedAt: serverTimestamp(),
       });
-      return { uid, totalGenerated: 1, dailyDate: today, dailyCount: 1 };
+      return {
+        uid,
+        totalGenerated: 1,
+        dailyDate: today,
+        dailyCount: 1,
+        monthlyKey: month,
+        monthlyCount: 1,
+      };
     }
     const existing = snap.data() as {
       totalGenerated?: number;
       dailyDate?: string;
       dailyCount?: number;
+      monthlyKey?: string;
+      monthlyCount?: number;
     };
     const nextTotal = (Number(existing.totalGenerated) || 0) + 1;
     const prevDate = String(existing.dailyDate || '');
@@ -303,10 +313,17 @@ export async function incrementPaperUsage(uid: string): Promise<{
     const nextDailyCount =
       safeDate === prevDate ? (Number(existing.dailyCount) || 0) + 1 : 1;
 
+    const prevMonth = typeof existing.monthlyKey === 'string' ? existing.monthlyKey : '';
+    const safeMonth = !prevMonth || month >= prevMonth ? month : prevMonth;
+    const nextMonthlyCount =
+      prevMonth && safeMonth === prevMonth ? (Number(existing.monthlyCount) || 0) + 1 : 1;
+
     await updateDoc(ref, {
       totalGenerated: nextTotal,
       dailyDate: safeDate,
       dailyCount: nextDailyCount,
+      monthlyKey: safeMonth,
+      monthlyCount: nextMonthlyCount,
       updatedAt: serverTimestamp(),
     });
     return {
@@ -314,9 +331,83 @@ export async function incrementPaperUsage(uid: string): Promise<{
       totalGenerated: nextTotal,
       dailyDate: safeDate,
       dailyCount: nextDailyCount,
+      monthlyKey: safeMonth,
+      monthlyCount: nextMonthlyCount,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Active Devices (Multi-Device / Multi-Teacher Limits)
+// -----------------------------------------------------------------------------
+export async function listUserDevices(uid: string): Promise<UserDevice[]> {
+  const path = `userDevices/${uid}/devices`;
+  try {
+    const snap = await getDocs(query(collection(db, 'userDevices', uid, 'devices'), limit(50)));
+    return snap.docs
+      .map((d) => ({
+        ...(d.data() as UserDevice),
+        uid,
+        deviceId: (d.data() as UserDevice).deviceId || d.id,
+      }))
+      .sort((a, b) => tsMillis(b.lastActiveAt) - tsMillis(a.lastActiveAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function registerOrTouchUserDevice(
+  uid: string,
+  deviceId: string,
+  label: string
+): Promise<void> {
+  const path = `userDevices/${uid}/devices/${deviceId}`;
+  const ref = doc(db, 'userDevices', uid, 'devices', deviceId);
+  try {
+    const snap = await getDoc(ref);
+    const cleanLabel = label.trim().slice(0, 120) || 'Web Browser';
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        label: cleanLabel,
+        lastActiveAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid,
+        deviceId,
+        label: cleanLabel,
+        lastActiveAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteUserDevice(uid: string, deviceId: string): Promise<void> {
+  const path = `userDevices/${uid}/devices/${deviceId}`;
+  try {
+    await deleteDoc(doc(db, 'userDevices', uid, 'devices', deviceId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllUserDevices(uid: string): Promise<number> {
+  const path = `userDevices/${uid}/devices`;
+  try {
+    const devices = await listUserDevices(uid);
+    if (devices.length === 0) return 0;
+    const batch = writeBatch(db);
+    devices.forEach((d) => {
+      batch.delete(doc(db, 'userDevices', uid, 'devices', d.deviceId));
+    });
+    await batch.commit();
+    return devices.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

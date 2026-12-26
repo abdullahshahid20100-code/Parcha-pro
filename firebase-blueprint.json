@@ -159,16 +159,30 @@
     },
     "UserUsage": {
       "title": "UserUsage",
-      "description": "Server-guarded paper generation counters enforcing Free (5/30 days) and Basic (30/day) limits.",
+      "description": "Server-guarded paper generation counters enforcing Free (5/30 days) and Basic (60/month) limits.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "totalGenerated": { "type": "number" },
         "dailyDate": { "type": "string", "minLength": 10, "maxLength": 10 },
         "dailyCount": { "type": "number" },
+        "monthlyKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "monthlyCount": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "totalGenerated", "dailyDate", "dailyCount", "updatedAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Active logged-in device/browser slot used to enforce Basic (3 devices / 3 teachers) and Free (1 device) account limits.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deviceId", "label", "lastActiveAt"]
     }
   },
   "firestore": {
@@ -211,6 +225,10 @@
     "/userUsage/{userId}": {
       "schema": { "$ref": "#/entities/UserUsage" },
       "description": "Per-user paper generation usage counters."
+    },
+    "/userDevices/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "Active logged-in device/teacher records per user account."
     },
     "/chapterRotation/{rotationId}": {
       "schema": { "$ref": "#/entities/ChapterRotation" },

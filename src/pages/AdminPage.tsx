@@ -22,6 +22,7 @@ import { BilingualText } from '../components/UrduText.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   bulkImportQuestions,
+  clearAllUserDevices,
   createChapter,
   createClass,
   createQuestion,
@@ -37,6 +38,7 @@ import {
   listProfiles,
   listQuestions,
   listSubjects,
+  listUserDevices,
   setUserPlan,
   updateChapter,
   updateClass,
@@ -46,7 +48,7 @@ import {
 } from '../lib/dataService.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
-import { evaluatePaperQuota, getTimestampMillis, resolveUserPlan } from '../lib/plans.ts';
+import { evaluatePaperQuota, getTimestampMillis, PLANS, resolveUserPlan } from '../lib/plans.ts';
 import {
   QUESTION_TYPE_LABELS,
   type AcademicClass,
@@ -108,6 +110,8 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [brandings, setBrandings] = useState<SchoolBranding[]>([]);
   const [usages, setUsages] = useState<UserUsage[]>([]);
+  const [deviceCounts, setDeviceCounts] = useState<Record<string, number>>({});
+  const [resettingDevicesUid, setResettingDevicesUid] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshingUsers, setRefreshingUsers] = useState(false);
@@ -180,6 +184,22 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     }
   }, [user, isAdmin]);
 
+  const loadDeviceCountsForProfiles = useCallback(async (profileList: UserProfile[]) => {
+    const uids = profileList.map((p) => p.uid).filter(Boolean).slice(0, 100);
+    if (uids.length === 0) return;
+    const entries = await Promise.all(
+      uids.map(async (uid) => {
+        try {
+          const list = await listUserDevices(uid);
+          return [uid, list.length] as const;
+        } catch {
+          return [uid, 0] as const;
+        }
+      })
+    );
+    setDeviceCounts(Object.fromEntries(entries));
+  }, []);
+
   const handleRefreshUsers = async () => {
     if (!isAdmin) return;
     setRefreshingUsers(true);
@@ -193,10 +213,29 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       setProfiles(profs);
       setBrandings(brands);
       setUsages(usageList);
+      await loadDeviceCountsForProfiles(profs);
     } catch (err) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
     } finally {
       setRefreshingUsers(false);
+    }
+  };
+
+  const handleResetUserDevices = async (targetProfile: UserProfile) => {
+    if (!isAdmin) return;
+    setResettingDevicesUid(targetProfile.uid);
+    setNotice(null);
+    try {
+      const removed = await clearAllUserDevices(targetProfile.uid);
+      setDeviceCounts((prev) => ({ ...prev, [targetProfile.uid]: 0 }));
+      setNotice({
+        tone: 'success',
+        text: `Cleared ${removed} active device(s) for ${targetProfile.displayName || targetProfile.email}.`,
+      });
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setResettingDevicesUid(null);
     }
   };
 
@@ -215,7 +254,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       );
       const label =
         nextPlan === 'premium'
-          ? 'Premium (Rs 500/mo)'
+          ? 'Premium (Rs 1,500/mo)'
           : nextPlan === 'basic'
           ? 'Basic (Rs 300/mo)'
           : 'Free';
@@ -233,6 +272,12 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (tab === 'users' && isAdmin && profiles.length > 0 && Object.keys(deviceCounts).length === 0) {
+      void loadDeviceCountsForProfiles(profiles);
+    }
+  }, [tab, isAdmin, profiles, deviceCounts, loadDeviceCountsForProfiles]);
 
   // Class CRUD handlers
   const handleSaveClass = async (e: React.FormEvent) => {
@@ -1465,7 +1510,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               </div>
               <div className="bg-white border border-slate-200 rounded-lg p-4">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                  Premium (Rs 500)
+                  Premium (Rs 1,500)
                 </p>
                 <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
                   {premiumPlanCount}
@@ -1489,7 +1534,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     Registered Users &amp; Schools ({filteredUserRows.length})
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Assign Free (5 papers / 30 days, 1 school), Basic (Rs 300/mo: 30/day, 3 schools, watermark removed), or Premium (Rs 500/mo: Unlimited).
+                    Assign Free (5 papers / 30 days, 1 school, 1 device), Basic (Rs 300/mo: 60/month, 3 schools, 3 devices), or Premium (Rs 1,500/mo: All Unlimited).
                   </p>
                 </div>
                 <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -1539,6 +1584,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                           <th className="py-2.5 px-3 font-semibold">School / Academy</th>
                           <th className="py-2.5 px-3 font-semibold">Phone</th>
                           <th className="py-2.5 px-3 font-semibold">Papers Used</th>
+                          <th className="py-2.5 px-3 font-semibold">Devices</th>
                           <th className="py-2.5 px-3 font-semibold text-center">Plan</th>
                           <th className="py-2.5 px-3 font-semibold text-right">Joined</th>
                         </tr>
@@ -1610,6 +1656,27 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                                   {rowQuota.usedLabel}
                                 </span>
                               </td>
+                              <td className="py-3 px-3 align-top whitespace-nowrap tabular-nums">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-slate-700 font-medium">
+                                    {deviceCounts[profile.uid] ?? 0} /{' '}
+                                    {PLANS[rowPlan].maxDevices === Infinity
+                                      ? '∞'
+                                      : PLANS[rowPlan].maxDevices}
+                                  </span>
+                                  {(deviceCounts[profile.uid] ?? 0) > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={resettingDevicesUid === profile.uid}
+                                      onClick={() => void handleResetUserDevices(profile)}
+                                      className="text-[10px] font-semibold text-red-700 hover:text-red-800 underline disabled:opacity-50"
+                                      title="Sign out all active devices for this user"
+                                    >
+                                      {resettingDevicesUid === profile.uid ? 'Clearing...' : 'Reset'}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
                               <td className="py-3 px-3 align-top text-center whitespace-nowrap">
                                 {isRowAdmin ? (
                                   <span
@@ -1651,10 +1718,10 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                                           }`}
                                           title={
                                             opt.id === 'premium'
-                                              ? 'Premium (Rs 500/mo — All Unlimited)'
+                                              ? 'Premium (Rs 1,500/mo — All Unlimited)'
                                               : opt.id === 'basic'
-                                              ? 'Basic (Rs 300/mo — 30/day, 3 schools, no watermark)'
-                                              : 'Free (5 papers / 30 days, 1 school, watermark)'
+                                              ? 'Basic (Rs 300/mo — 60/month, 3 devices, 3 schools)'
+                                              : 'Free (5 papers / 30 days, 1 school, 1 device)'
                                           }
                                         >
                                           {active && !isUpdating && <Check className="w-3 h-3" />}

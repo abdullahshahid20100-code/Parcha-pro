@@ -9,9 +9,10 @@ export interface PlanDefinition {
   periodLabel: string;
   summary: string;
   maxSchools: number;
+  maxDevices: number;
   totalTrialPapers?: number;
   trialDays?: number;
-  dailyPaperLimit?: number;
+  monthlyPaperLimit?: number;
   removesBranding: boolean;
   proTools: boolean;
   features: string[];
@@ -19,7 +20,20 @@ export interface PlanDefinition {
 
 export const FREE_TRIAL_DAYS = 30;
 export const FREE_MAX_PAPERS = 5;
-export const BASIC_DAILY_PAPERS = 30;
+export const BASIC_MONTHLY_PAPERS = 60;
+
+export const FREE_MAX_DEVICES = 1;
+export const BASIC_MAX_DEVICES = 3;
+export const PREMIUM_MAX_DEVICES = Infinity;
+
+export const JAZZCASH_NUMBER = '0336 4408173';
+export const JAZZCASH_WHATSAPP_DIGITS = '923364408173';
+
+export function buildJazzCashWhatsAppUrl(planDef: PlanDefinition, userEmail?: string | null): string {
+  const emailLine = userEmail ? `\nRegistered Email: ${userEmail}` : '';
+  const text = `Assalam-o-Alaikum, I have sent ${planDef.priceLabel} via JazzCash (${JAZZCASH_NUMBER}) to activate the ${planDef.name} (${planDef.priceLabel}/month) on ParchaPro.${emailLine}\nPlease find the payment screenshot attached.`;
+  return `https://wa.me/${JAZZCASH_WHATSAPP_DIGITS}?text=${encodeURIComponent(text)}`;
+}
 
 export const PLANS: Record<UserPlan, PlanDefinition> = {
   free: {
@@ -30,6 +44,7 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     periodLabel: '30 days only',
     summary: 'Try ParchaPro with basic limits for your first 30 days.',
     maxSchools: 1,
+    maxDevices: FREE_MAX_DEVICES,
     totalTrialPapers: FREE_MAX_PAPERS,
     trialDays: FREE_TRIAL_DAYS,
     removesBranding: false,
@@ -38,6 +53,7 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
       'Up to 5 papers total (30 days only)',
       'After 30 days, upgrade required',
       '1 School per email account',
+      '1 device (teacher) login',
       'ParchaPro watermark & footer included',
       'Direct browser A4 print',
     ],
@@ -49,13 +65,15 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     priceRs: 300,
     priceLabel: 'Rs 300',
     periodLabel: '/ month',
-    summary: 'Ideal for teachers and growing academies printing daily tests.',
+    summary: 'Ideal for teachers and growing academies creating monthly tests.',
     maxSchools: 3,
-    dailyPaperLimit: BASIC_DAILY_PAPERS,
+    maxDevices: BASIC_MAX_DEVICES,
+    monthlyPaperLimit: BASIC_MONTHLY_PAPERS,
     removesBranding: true,
     proTools: true,
     features: [
-      '30 papers every day',
+      '60 papers every month',
+      'Up to 3 devices (3 teachers) on 1 email',
       'Up to 3 Schools on 1 email account',
       'ParchaPro watermark & footer removed',
       'Download Paper & Answer Key PDFs',
@@ -67,16 +85,18 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     id: 'premium',
     name: 'Premium Plan',
     badge: 'All Unlimited',
-    priceRs: 500,
-    priceLabel: 'Rs 500',
+    priceRs: 1500,
+    priceLabel: 'Rs 1,500',
     periodLabel: '/ month',
     summary: 'Full unlimited power for schools, campuses, and academies.',
     maxSchools: Infinity,
-    dailyPaperLimit: Infinity,
+    maxDevices: PREMIUM_MAX_DEVICES,
+    monthlyPaperLimit: Infinity,
     removesBranding: true,
     proTools: true,
     features: [
-      'Unlimited papers every day',
+      'Unlimited papers every month',
+      'Unlimited devices (teachers) on 1 email',
       'Unlimited Schools on 1 email account',
       'ParchaPro watermark & footer removed',
       'Download Paper & Answer Key PDFs',
@@ -92,6 +112,10 @@ export function todayDateKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function currentMonthKey(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
 export function resolveUserPlan(
   profile: Pick<UserProfile, 'plan' | 'isPro' | 'role'> | null | undefined,
   isAdmin: boolean
@@ -105,7 +129,7 @@ export function resolveUserPlan(
 
 export interface PaperQuotaStatus {
   allowed: boolean;
-  reason?: 'trial-expired' | 'free-limit' | 'daily-limit';
+  reason?: 'trial-expired' | 'free-limit' | 'monthly-limit';
   message?: string;
   usedLabel: string;
   remaining: number;
@@ -127,31 +151,31 @@ export function evaluatePaperQuota(
   usage: UserUsage | null
 ): PaperQuotaStatus {
   const totalGenerated = usage?.totalGenerated ?? 0;
-  const todayKey = todayDateKey();
-  const dailyCount = usage?.dailyDate === todayKey ? usage.dailyCount : 0;
+  const monthKey = currentMonthKey();
+  const monthlyCount = usage?.monthlyKey === monthKey ? (usage.monthlyCount ?? 0) : 0;
 
   if (plan === 'premium') {
     return {
       allowed: true,
-      usedLabel: `${dailyCount} today · Unlimited`,
+      usedLabel: `${monthlyCount} this month · Unlimited`,
       remaining: Infinity,
     };
   }
 
   if (plan === 'basic') {
-    const remaining = Math.max(0, BASIC_DAILY_PAPERS - dailyCount);
-    if (dailyCount >= BASIC_DAILY_PAPERS) {
+    const remaining = Math.max(0, BASIC_MONTHLY_PAPERS - monthlyCount);
+    if (monthlyCount >= BASIC_MONTHLY_PAPERS) {
       return {
         allowed: false,
-        reason: 'daily-limit',
-        message: `You have used all ${BASIC_DAILY_PAPERS} papers allowed today on the Basic plan (Rs 300/month). Upgrade to Premium (Rs 500/month) for unlimited daily papers.`,
-        usedLabel: `${dailyCount} / ${BASIC_DAILY_PAPERS} today`,
+        reason: 'monthly-limit',
+        message: `You have used all ${BASIC_MONTHLY_PAPERS} papers allowed this month on the Basic Plan (Rs 300/month). Upgrade to Premium (Rs 1,500/month) for unlimited monthly papers.`,
+        usedLabel: `${monthlyCount} / ${BASIC_MONTHLY_PAPERS} this month`,
         remaining: 0,
       };
     }
     return {
       allowed: true,
-      usedLabel: `${dailyCount} / ${BASIC_DAILY_PAPERS} today`,
+      usedLabel: `${monthlyCount} / ${BASIC_MONTHLY_PAPERS} this month`,
       remaining,
     };
   }
@@ -171,7 +195,7 @@ export function evaluatePaperQuota(
       usedLabel: `Trial ended (${totalGenerated}/${FREE_MAX_PAPERS})`,
       remaining: 0,
       message:
-        'Your 30-day Free plan has expired. Upgrade to Basic (Rs 300/month) or Premium (Rs 500/month) to generate papers again.',
+        'Your 30-day Free plan has expired. Upgrade to Basic (Rs 300/month) or Premium (Rs 1,500/month) to generate papers again.',
     };
   }
 
@@ -185,7 +209,7 @@ export function evaluatePaperQuota(
       usedLabel: `${totalGenerated} / ${FREE_MAX_PAPERS} (${trialDaysLeft}d left)`,
       remaining: 0,
       message:
-        'Free plan limit reached (5 papers max). Upgrade to Basic (Rs 300/month for 30/day) or Premium (Rs 500/month unlimited).',
+        'Free plan limit reached (5 papers max). Upgrade to Basic (Rs 300/month for 60/month) or Premium (Rs 1,500/month unlimited).',
     };
   }
 

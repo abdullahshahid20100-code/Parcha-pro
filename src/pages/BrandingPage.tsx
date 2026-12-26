@@ -79,8 +79,8 @@ export function BrandingPage() {
     if (!canAddMoreSchools) {
       setError(
         plan === 'free'
-          ? 'Free plan allows only 1 school per email. Upgrade to Basic (Rs 300/mo for 3 schools) or Premium (Rs 500/mo unlimited).'
-          : 'Basic plan allows up to 3 schools per email. Upgrade to Premium (Rs 500/mo) for unlimited schools.'
+          ? 'Free plan allows only 1 school per email. Upgrade to Basic (Rs 300/mo for 3 schools) or Premium (Rs 1,500/mo unlimited).'
+          : 'Basic plan allows up to 3 schools per email. Upgrade to Premium (Rs 1,500/mo) for unlimited schools.'
       );
       return;
     }
@@ -207,7 +207,7 @@ export function BrandingPage() {
                 {maxSchools === Infinity ? 'Unlimited' : maxSchools})
               </h2>
               <p className="text-xs text-slate-500">
-                Free: 1 school · Basic (Rs 300/mo): up to 3 schools · Premium (Rs 500/mo): Unlimited
+                Free: 1 school · Basic (Rs 300/mo): up to 3 schools · Premium (Rs 1,500/mo): Unlimited
               </p>
             </div>
             <button

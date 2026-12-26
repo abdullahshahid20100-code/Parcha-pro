@@ -88,13 +88,26 @@ service cloud.firestore {
 
     function isValidUserUsage(data, docId) {
       return data.keys().hasAll(['uid', 'totalGenerated', 'dailyDate', 'dailyCount', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'totalGenerated', 'dailyDate', 'dailyCount', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'totalGenerated', 'dailyDate', 'dailyCount', 'monthlyKey', 'monthlyCount', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.uid == docId &&
         data.totalGenerated is int && data.totalGenerated >= 0 && data.totalGenerated <= 1000000 &&
         data.dailyDate is string && data.dailyDate.size() == 10 && data.dailyDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.dailyCount is int && data.dailyCount >= 0 && data.dailyCount <= 100000 &&
+        (!('monthlyKey' in data) || (data.monthlyKey is string && data.monthlyKey.size() == 7 && data.monthlyKey.matches('^[0-9]{4}-[0-9]{2}$'))) &&
+        (!('monthlyCount' in data) || (data.monthlyCount is int && data.monthlyCount >= 0 && data.monthlyCount <= 100000)) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidUserDevice(data, userId, deviceId) {
+      return data.keys().hasAll(['uid', 'deviceId', 'label', 'lastActiveAt']) &&
+        data.keys().hasOnly(['uid', 'deviceId', 'label', 'lastActiveAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isValidId(data.deviceId) &&
+        data.deviceId == deviceId &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+        data.lastActiveAt is timestamp;
     }
 
     function isValidSchoolBranding(data, docId) {
@@ -302,6 +315,7 @@ service cloud.firestore {
         isOwnerId(userId) &&
         incoming().totalGenerated == 1 &&
         incoming().dailyCount == 1 &&
+        (!('monthlyCount' in incoming()) || incoming().monthlyCount == 1) &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isValidId(userId) &&
         isValidUserUsage(incoming(), userId) &&
@@ -309,15 +323,41 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() || (
             isOwnerId(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['totalGenerated', 'dailyDate', 'dailyCount', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalGenerated', 'dailyDate', 'dailyCount', 'monthlyKey', 'monthlyCount', 'updatedAt']) &&
             incoming().totalGenerated == existing().totalGenerated + 1 &&
             (
               (incoming().dailyDate == existing().dailyDate && incoming().dailyCount == existing().dailyCount + 1) ||
               (incoming().dailyDate > existing().dailyDate && incoming().dailyCount == 1)
+            ) &&
+            (
+              (!('monthlyKey' in incoming()) && !('monthlyCount' in incoming())) ||
+              (!('monthlyKey' in existing()) && incoming().monthlyCount == 1) ||
+              (incoming().monthlyKey == existing().monthlyKey && incoming().monthlyCount == existing().monthlyCount + 1) ||
+              (incoming().monthlyKey > existing().monthlyKey && incoming().monthlyCount == 1)
             )
           )
         );
       allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /userDevices/{userId}/devices/{deviceId} — Active device/teacher sessions
+    // -------------------------------------------------------------------------
+    match /userDevices/{userId}/devices/{deviceId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(deviceId) && (isOwnerId(userId) || isAdmin());
+      allow list: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+      allow create: if isSignedIn() && isValidId(userId) && isValidId(deviceId) &&
+        isOwnerId(userId) &&
+        isValidUserDevice(incoming(), userId, deviceId) &&
+        incoming().lastActiveAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && isValidId(deviceId) &&
+        isOwnerId(userId) &&
+        isValidUserDevice(incoming(), userId, deviceId) &&
+        incoming().uid == existing().uid &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().lastActiveAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'lastActiveAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(deviceId) && (isOwnerId(userId) || isAdmin());
     }
 
     // -------------------------------------------------------------------------

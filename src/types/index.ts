@@ -29,7 +29,16 @@ export interface UserUsage {
   totalGenerated: number;
   dailyDate: string;
   dailyCount: number;
+  monthlyKey?: string;
+  monthlyCount?: number;
   updatedAt?: Timestamp;
+}
+
+export interface UserDevice {
+  uid: string;
+  deviceId: string;
+  label: string;
+  lastActiveAt?: Timestamp;
 }
 
 export interface SchoolBranding {

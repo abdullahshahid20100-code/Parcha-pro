@@ -15,20 +15,26 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   type SchoolBranding,
+  type UserDevice,
   type UserPlan,
   type UserProfile,
   type UserUsage,
 } from '../types/index.ts';
 import {
+  deleteUserDevice,
   getSchoolBranding,
   getUserUsage,
   incrementPaperUsage,
   listExtraSchools,
+  listUserDevices,
+  registerOrTouchUserDevice,
 } from '../lib/dataService.ts';
+import { detectDeviceLabel, getOrCreateDeviceId } from '../lib/deviceId.ts';
 import { auth, db } from '../lib/firebase.ts';
 import {
   evaluatePaperQuota,
   getTimestampMillis,
+  PLANS,
   resolveUserPlan,
   type PaperQuotaStatus,
 } from '../lib/plans.ts';
@@ -46,6 +52,10 @@ interface AuthContextValue {
   isPro: boolean;
   usage: UserUsage | null;
   quota: PaperQuotaStatus;
+  activeDevices: UserDevice[];
+  deviceLimitBlocked: boolean;
+  currentDeviceId: string;
+  recheckDeviceAccess: () => Promise<void>;
   recordPaperGeneration: () => Promise<UserUsage | null>;
   refreshUsage: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -143,6 +153,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [extraSchools, setExtraSchools] = useState<SchoolBranding[]>([]);
   const [activeSchoolKey, setActiveSchoolKeyState] = useState<string>('primary');
   const [usage, setUsage] = useState<UserUsage | null>(null);
+  const [activeDevices, setActiveDevices] = useState<UserDevice[]>([]);
+  const [deviceLimitBlocked, setDeviceLimitBlocked] = useState(false);
+  const currentDeviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
 
@@ -219,6 +232,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const syncDeviceAccess = useCallback(
+    async (uid: string, resolvedPlan: UserPlan, isAdminUser: boolean) => {
+      try {
+        const label = detectDeviceLabel();
+        const existingDevices = await listUserDevices(uid).catch(() => [] as UserDevice[]);
+        const alreadyRegistered = existingDevices.some((d) => d.deviceId === currentDeviceId);
+        const maxDevices = isAdminUser ? Infinity : PLANS[resolvedPlan].maxDevices;
+
+        if (!alreadyRegistered && maxDevices !== Infinity && existingDevices.length >= maxDevices) {
+          setActiveDevices(existingDevices);
+          setDeviceLimitBlocked(true);
+          return;
+        }
+
+        await registerOrTouchUserDevice(uid, currentDeviceId, label);
+        const refreshed = await listUserDevices(uid).catch(() => existingDevices);
+        setActiveDevices(refreshed);
+        setDeviceLimitBlocked(false);
+      } catch (err) {
+        console.warn('Device session sync skipped:', err);
+        setDeviceLimitBlocked(false);
+      }
+    },
+    [currentDeviceId]
+  );
+
   const hydrateUser = useCallback(
     async (firebaseUser: User | null) => {
       setUser(firebaseUser);
@@ -228,6 +267,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setExtraSchools([]);
         setActiveSchoolKeyState('primary');
         setUsage(null);
+        setActiveDevices([]);
+        setDeviceLimitBlocked(false);
         setIsAdmin(false);
         return;
       }
@@ -235,14 +276,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const synced = await syncUserProfile(firebaseUser);
       setProfile(synced.profile);
       setIsAdmin(synced.isAdmin);
+      const resolvedPlan = resolveUserPlan(synced.profile, synced.isAdmin);
 
       await Promise.all([
         loadSchoolsForUser(firebaseUser.uid),
         loadUsageForUser(firebaseUser.uid),
+        syncDeviceAccess(firebaseUser.uid, resolvedPlan, synced.isAdmin),
       ]);
     },
-    [loadSchoolsForUser, loadUsageForUser]
+    [loadSchoolsForUser, loadUsageForUser, syncDeviceAccess]
   );
+
+  const recheckDeviceAccess = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    await hydrateUser(auth.currentUser);
+  }, [hydrateUser]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -320,6 +369,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      try {
+        await deleteUserDevice(uid, currentDeviceId);
+      } catch {
+        // Non-fatal: still allow user to sign out cleanly
+      }
+    }
     await signOut(auth);
   };
 
@@ -338,6 +395,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isPro,
         usage,
         quota,
+        activeDevices,
+        deviceLimitBlocked,
+        currentDeviceId,
+        recheckDeviceAccess,
         recordPaperGeneration,
         refreshUsage,
         signInWithEmail,

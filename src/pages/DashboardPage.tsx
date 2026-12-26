@@ -146,7 +146,7 @@ export function DashboardPage() {
     (featureName: string) => {
       setNotice({
         tone: 'info',
-        text: `"${featureName}" requires Basic (Rs 300/month) or Premium (Rs 500/month). Ask the admin to activate your plan for ${user?.email || ''}, then click Refresh Plan.`,
+        text: `"${featureName}" requires Basic (Rs 300/month) or Premium (Rs 1,500/month). Open Plans to pay via JazzCash, then click Refresh Plan after activation.`,
         isProGate: true,
       });
     },
@@ -330,7 +330,7 @@ export function DashboardPage() {
         tone: 'error',
         text:
           quota.message ||
-          'Paper generation limit reached for your current plan. Upgrade to Basic (Rs 300/month) or Premium (Rs 500/month).',
+          'Paper generation limit reached for your current plan. Upgrade to Basic (Rs 300/month) or Premium (Rs 1,500/month).',
         isProGate: true,
       });
       return;
@@ -419,7 +419,7 @@ export function DashboardPage() {
         );
       }
 
-      // Persist paper generation usage count for Free (5/30d) and Basic (30/day) limits
+      // Persist paper generation usage count for Free (5/30d) and Basic (60/month) limits
       void recordPaperGeneration();
 
       const parts: string[] = [`Generated ${result.questions.length} fresh questions.`];
@@ -1083,7 +1083,7 @@ export function DashboardPage() {
                 Plan:{' '}
                 <span className={plan === 'free' ? 'text-slate-700' : 'text-[#14532D]'}>
                   {plan === 'premium'
-                    ? 'Premium (Rs 500/mo)'
+                    ? 'Premium (Rs 1,500/mo)'
                     : plan === 'basic'
                     ? 'Basic (Rs 300/mo)'
                     : 'Free (30-Day Trial)'}
