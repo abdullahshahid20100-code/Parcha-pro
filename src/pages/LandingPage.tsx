@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo.tsx';
+import { PlansGrid } from '../components/PlansGrid.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 
 export function LandingPage() {
@@ -21,6 +22,9 @@ export function LandingPage() {
             </a>
             <a href="#workflow" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
               Workflow
+            </a>
+            <a href="#plans" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
+              Plans
             </a>
             <a href="#languages" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
               Languages
@@ -235,6 +239,25 @@ export function LandingPage() {
               </div>
             ))}
           </div>
+        </div>
+      </section>
+
+      {/* Plans & Pricing Section */}
+      <section id="plans" className="bg-slate-50 border-t border-slate-200 py-16 lg:py-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold tracking-wide text-[#14532D] uppercase">
+              Simple Monthly Plans
+            </p>
+            <h2 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+              Choose the plan that fits your school or academy.
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Start free for 30 days (5 papers max). Upgrade anytime to remove ParchaPro branding,
+              add multiple schools on one email, and generate more papers every day.
+            </p>
+          </div>
+          <PlansGrid ctaTo={user ? '/plans' : '/login?mode=signup'} />
         </div>
       </section>
 

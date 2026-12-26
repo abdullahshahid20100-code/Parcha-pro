@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
@@ -12,16 +12,42 @@ import {
   type User,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { BOOTSTRAP_ADMIN_EMAIL, type SchoolBranding, type UserProfile } from '../types/index.ts';
-import { getSchoolBranding } from '../lib/dataService.ts';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  type SchoolBranding,
+  type UserPlan,
+  type UserProfile,
+  type UserUsage,
+} from '../types/index.ts';
+import {
+  getSchoolBranding,
+  getUserUsage,
+  incrementPaperUsage,
+  listExtraSchools,
+} from '../lib/dataService.ts';
 import { auth, db } from '../lib/firebase.ts';
+import {
+  evaluatePaperQuota,
+  getTimestampMillis,
+  resolveUserPlan,
+  type PaperQuotaStatus,
+} from '../lib/plans.ts';
 
 interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
   branding: SchoolBranding | null;
+  schools: SchoolBranding[];
+  activeSchoolKey: string;
+  setActiveSchoolKey: (key: string) => void;
   authReady: boolean;
   isAdmin: boolean;
+  plan: UserPlan;
+  isPro: boolean;
+  usage: UserUsage | null;
+  quota: PaperQuotaStatus;
+  recordPaperGeneration: () => Promise<UserUsage | null>;
+  refreshUsage: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
@@ -33,6 +59,10 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+function activeSchoolStorageKey(uid: string): string {
+  return `parchapro_active_school_${uid}`;
+}
 
 async function syncUserProfile(firebaseUser: User): Promise<{ profile: UserProfile; isAdmin: boolean }> {
   const isBootstrapAdmin =
@@ -57,11 +87,14 @@ async function syncUserProfile(firebaseUser: User): Promise<{ profile: UserProfi
         firebaseUser.displayName?.trim() ||
         (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Teacher');
       const role = effectiveAdmin ? 'admin' : 'user';
+      const initialPlan: UserPlan = effectiveAdmin ? 'premium' : 'free';
       await setDoc(profileRef, {
         uid: firebaseUser.uid,
         email: firebaseUser.email || '',
         displayName: displayName.slice(0, 120),
         role,
+        plan: initialPlan,
+        isPro: effectiveAdmin,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -71,6 +104,8 @@ async function syncUserProfile(firebaseUser: User): Promise<{ profile: UserProfi
           email: firebaseUser.email || '',
           displayName,
           role,
+          plan: initialPlan,
+          isPro: effectiveAdmin,
         },
         isAdmin: effectiveAdmin,
       };
@@ -93,6 +128,8 @@ async function syncUserProfile(firebaseUser: User): Promise<{ profile: UserProfi
         email: firebaseUser.email || '',
         displayName: firebaseUser.displayName || 'Teacher',
         role: effectiveAdmin ? 'admin' : 'user',
+        plan: effectiveAdmin ? 'premium' : 'free',
+        isPro: effectiveAdmin,
       },
       isAdmin: effectiveAdmin,
     };
@@ -102,30 +139,110 @@ async function syncUserProfile(firebaseUser: User): Promise<{ profile: UserProfi
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [branding, setBranding] = useState<SchoolBranding | null>(null);
+  const [primaryBranding, setPrimaryBranding] = useState<SchoolBranding | null>(null);
+  const [extraSchools, setExtraSchools] = useState<SchoolBranding[]>([]);
+  const [activeSchoolKey, setActiveSchoolKeyState] = useState<string>('primary');
+  const [usage, setUsage] = useState<UserUsage | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
 
-  const hydrateUser = useCallback(async (firebaseUser: User | null) => {
-    setUser(firebaseUser);
-    if (!firebaseUser) {
-      setProfile(null);
-      setBranding(null);
-      setIsAdmin(false);
-      return;
+  const plan = useMemo(() => resolveUserPlan(profile, isAdmin), [profile, isAdmin]);
+  const isPro = plan !== 'free';
+
+  const schools = useMemo(() => {
+    const list: SchoolBranding[] = [];
+    if (primaryBranding) {
+      list.push({ ...primaryBranding, id: 'primary' });
     }
+    extraSchools.forEach((s) => {
+      if (s.id) list.push(s);
+    });
+    return list;
+  }, [primaryBranding, extraSchools]);
 
-    const synced = await syncUserProfile(firebaseUser);
-    setProfile(synced.profile);
-    setIsAdmin(synced.isAdmin);
+  const branding = useMemo(() => {
+    if (activeSchoolKey === 'primary') return primaryBranding;
+    const match = extraSchools.find((s) => s.id === activeSchoolKey);
+    return match || primaryBranding;
+  }, [activeSchoolKey, primaryBranding, extraSchools]);
 
+  const quota = useMemo(
+    () => evaluatePaperQuota(plan, getTimestampMillis(profile?.createdAt), usage),
+    [plan, profile?.createdAt, usage]
+  );
+
+  const setActiveSchoolKey = useCallback(
+    (key: string) => {
+      setActiveSchoolKeyState(key);
+      if (user) {
+        try {
+          window.localStorage.setItem(activeSchoolStorageKey(user.uid), key);
+        } catch {
+          // ignore storage errors
+        }
+      }
+    },
+    [user]
+  );
+
+  const loadSchoolsForUser = useCallback(async (uid: string) => {
     try {
-      const b = await getSchoolBranding(firebaseUser.uid);
-      setBranding(b);
+      const [primary, extras] = await Promise.all([
+        getSchoolBranding(uid),
+        listExtraSchools(uid).catch(() => [] as SchoolBranding[]),
+      ]);
+      setPrimaryBranding(primary);
+      setExtraSchools(extras);
+      try {
+        const savedKey = window.localStorage.getItem(activeSchoolStorageKey(uid)) || 'primary';
+        if (savedKey === 'primary' || extras.some((e) => e.id === savedKey)) {
+          setActiveSchoolKeyState(savedKey);
+        } else {
+          setActiveSchoolKeyState('primary');
+        }
+      } catch {
+        setActiveSchoolKeyState('primary');
+      }
     } catch {
-      setBranding(null);
+      setPrimaryBranding(null);
+      setExtraSchools([]);
+      setActiveSchoolKeyState('primary');
     }
   }, []);
+
+  const loadUsageForUser = useCallback(async (uid: string) => {
+    try {
+      const u = await getUserUsage(uid);
+      setUsage(u);
+    } catch {
+      setUsage(null);
+    }
+  }, []);
+
+  const hydrateUser = useCallback(
+    async (firebaseUser: User | null) => {
+      setUser(firebaseUser);
+      if (!firebaseUser) {
+        setProfile(null);
+        setPrimaryBranding(null);
+        setExtraSchools([]);
+        setActiveSchoolKeyState('primary');
+        setUsage(null);
+        setIsAdmin(false);
+        return;
+      }
+
+      const synced = await syncUserProfile(firebaseUser);
+      setProfile(synced.profile);
+      setIsAdmin(synced.isAdmin);
+
+      await Promise.all([
+        loadSchoolsForUser(firebaseUser.uid),
+        loadUsageForUser(firebaseUser.uid),
+      ]);
+    },
+    [loadSchoolsForUser, loadUsageForUser]
+  );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -137,6 +254,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     return unsubscribe;
   }, [hydrateUser]);
+
+  const recordPaperGeneration = useCallback(async (): Promise<UserUsage | null> => {
+    if (!auth.currentUser) return null;
+    try {
+      const next = await incrementPaperUsage(auth.currentUser.uid);
+      setUsage(next);
+      return next;
+    } catch (err) {
+      console.warn('Could not update paper usage counter:', err);
+      return null;
+    }
+  }, []);
+
+  const refreshUsage = useCallback(async () => {
+    if (auth.currentUser) {
+      await loadUsageForUser(auth.currentUser.uid);
+    }
+  }, [loadUsageForUser]);
 
   const signInWithEmail = async (email: string, password: string) => {
     await signInWithEmailAndPassword(auth, email.trim(), password);
@@ -180,12 +315,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshBranding = async () => {
     if (auth.currentUser) {
-      try {
-        const b = await getSchoolBranding(auth.currentUser.uid);
-        setBranding(b);
-      } catch {
-        setBranding(null);
-      }
+      await loadSchoolsForUser(auth.currentUser.uid);
     }
   };
 
@@ -199,8 +329,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         branding,
+        schools,
+        activeSchoolKey,
+        setActiveSchoolKey,
         authReady,
         isAdmin,
+        plan,
+        isPro,
+        usage,
+        quota,
+        recordPaperGeneration,
+        refreshUsage,
         signInWithEmail,
         signUpWithEmail,
         signInWithGoogle,

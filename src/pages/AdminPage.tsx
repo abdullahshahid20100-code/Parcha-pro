@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Papa from 'papaparse';
 import {
   Camera,
+  Check,
   Download,
   Loader2,
   Lock,
@@ -30,11 +31,13 @@ import {
   deleteQuestion,
   deleteSubject,
   listAllSchoolBranding,
+  listAllUserUsage,
   listChapters,
   listClasses,
   listProfiles,
   listQuestions,
   listSubjects,
+  setUserPlan,
   updateChapter,
   updateClass,
   updateQuestion,
@@ -43,6 +46,7 @@ import {
 } from '../lib/dataService.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
+import { evaluatePaperQuota, getTimestampMillis, resolveUserPlan } from '../lib/plans.ts';
 import {
   QUESTION_TYPE_LABELS,
   type AcademicClass,
@@ -53,7 +57,9 @@ import {
   type QuestionType,
   type SchoolBranding,
   type Subject,
+  type UserPlan,
   type UserProfile,
+  type UserUsage,
 } from '../types/index.ts';
 
 type AdminTab = 'curriculum' | 'questions' | 'import' | 'users';
@@ -101,9 +107,11 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [brandings, setBrandings] = useState<SchoolBranding[]>([]);
+  const [usages, setUsages] = useState<UserUsage[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshingUsers, setRefreshingUsers] = useState(false);
+  const [updatingPlanUid, setUpdatingPlanUid] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   // Class form
@@ -149,13 +157,14 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     if (!user) return;
     setLoading(true);
     try {
-      const [cls, sub, chap, qs, profs, brands] = await Promise.all([
+      const [cls, sub, chap, qs, profs, brands, usageList] = await Promise.all([
         listClasses(true),
         listSubjects(undefined, true),
         listChapters(undefined, true),
         listQuestions(user.uid, isAdmin),
         isAdmin ? listProfiles() : Promise.resolve([]),
         isAdmin ? listAllSchoolBranding() : Promise.resolve([]),
+        isAdmin ? listAllUserUsage().catch(() => []) : Promise.resolve([]),
       ]);
       setClasses(cls);
       setSubjects(sub);
@@ -163,6 +172,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       setQuestions(qs);
       setProfiles(profs);
       setBrandings(brands);
+      setUsages(usageList);
     } catch (err) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
     } finally {
@@ -175,16 +185,48 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     setRefreshingUsers(true);
     setNotice(null);
     try {
-      const [profs, brands] = await Promise.all([
+      const [profs, brands, usageList] = await Promise.all([
         listProfiles(),
         listAllSchoolBranding(),
+        listAllUserUsage().catch(() => []),
       ]);
       setProfiles(profs);
       setBrandings(brands);
+      setUsages(usageList);
     } catch (err) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
     } finally {
       setRefreshingUsers(false);
+    }
+  };
+
+  const handleChangeUserPlan = async (targetProfile: UserProfile, nextPlan: UserPlan) => {
+    if (!isAdmin || targetProfile.role === 'admin') return;
+    setUpdatingPlanUid(targetProfile.uid);
+    setNotice(null);
+    try {
+      await setUserPlan(targetProfile.uid, nextPlan);
+      setProfiles((prev) =>
+        prev.map((p) =>
+          p.uid === targetProfile.uid
+            ? { ...p, plan: nextPlan, isPro: nextPlan !== 'free' }
+            : p
+        )
+      );
+      const label =
+        nextPlan === 'premium'
+          ? 'Premium (Rs 500/mo)'
+          : nextPlan === 'basic'
+          ? 'Basic (Rs 300/mo)'
+          : 'Free';
+      setNotice({
+        tone: 'success',
+        text: `${targetProfile.displayName || targetProfile.email} moved to ${label}.`,
+      });
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setUpdatingPlanUid(null);
     }
   };
 
@@ -618,10 +660,25 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     [userRows]
   );
 
-  const adminCount = useMemo(
-    () => userRows.filter((r) => r.profile.role === 'admin').length,
+  const basicPlanCount = useMemo(
+    () =>
+      userRows.filter((r) => resolveUserPlan(r.profile, r.profile.role === 'admin') === 'basic')
+        .length,
     [userRows]
   );
+
+  const premiumPlanCount = useMemo(
+    () =>
+      userRows.filter((r) => resolveUserPlan(r.profile, r.profile.role === 'admin') === 'premium')
+        .length,
+    [userRows]
+  );
+
+  const usageByUid = useMemo(() => {
+    const map = new Map<string, UserUsage>();
+    usages.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [usages]);
 
   return (
     <Layout
@@ -1389,7 +1446,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
         ) : (
           <section className="space-y-4">
             {/* Summary Strip */}
-            <div className="grid grid-cols-3 gap-3 sm:gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
               <div className="bg-white border border-slate-200 rounded-lg p-4">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
                   Total Users
@@ -1400,18 +1457,26 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               </div>
               <div className="bg-white border border-slate-200 rounded-lg p-4">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                  Schools Added
+                  Basic (Rs 300)
                 </p>
                 <p className="mt-1 text-2xl font-bold text-[#14532D] tabular-nums">
-                  {schoolsAddedCount}
+                  {basicPlanCount}
                 </p>
               </div>
               <div className="bg-white border border-slate-200 rounded-lg p-4">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                  Admins
+                  Premium (Rs 500)
                 </p>
                 <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
-                  {adminCount}
+                  {premiumPlanCount}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  Schools Added
+                </p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {schoolsAddedCount}
                 </p>
               </div>
             </div>
@@ -1424,7 +1489,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     Registered Users &amp; Schools ({filteredUserRows.length})
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Every account that logs in and the school or academy branding they have saved.
+                    Assign Free (5 papers / 30 days, 1 school), Basic (Rs 300/mo: 30/day, 3 schools, watermark removed), or Premium (Rs 500/mo: Unlimited).
                   </p>
                 </div>
                 <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -1467,24 +1532,40 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               ) : (
                 <div className="border border-slate-200 rounded-md overflow-hidden">
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+                    <table className="w-full text-left text-xs border-collapse min-w-[880px]">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wide text-[11px]">
                         <tr>
                           <th className="py-2.5 px-3 font-semibold">User</th>
                           <th className="py-2.5 px-3 font-semibold">School / Academy</th>
                           <th className="py-2.5 px-3 font-semibold">Phone</th>
-                          <th className="py-2.5 px-3 font-semibold">Role</th>
+                          <th className="py-2.5 px-3 font-semibold">Papers Used</th>
+                          <th className="py-2.5 px-3 font-semibold text-center">Plan</th>
                           <th className="py-2.5 px-3 font-semibold text-right">Joined</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
                         {filteredUserRows.map(({ profile, branding }) => {
                           const hasLogo = branding?.logoDataUrl && isValidLogoSrc(branding.logoDataUrl);
+                          const hasProfileDoc = profiles.some((p) => p.uid === profile.uid);
+                          const isRowAdmin = profile.role === 'admin';
+                          const rowPlan = resolveUserPlan(profile, isRowAdmin);
+                          const isUpdating = updatingPlanUid === profile.uid;
+                          const rowUsage = usageByUid.get(profile.uid) || null;
+                          const rowQuota = evaluatePaperQuota(
+                            rowPlan,
+                            getTimestampMillis(profile.createdAt),
+                            rowUsage
+                          );
                           return (
                             <tr key={profile.uid} className="hover:bg-slate-50/70 transition-colors">
                               <td className="py-3 px-3 align-top">
                                 <p className="text-sm font-semibold text-slate-900">
                                   {profile.displayName || 'Unnamed User'}
+                                  {isRowAdmin && (
+                                    <span className="ml-1.5 text-[10px] font-semibold uppercase text-[#14532D] bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                      Admin
+                                    </span>
+                                  )}
                                 </p>
                                 <p className="text-xs text-slate-500 break-all">
                                   {profile.email || '—'}
@@ -1518,16 +1599,74 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                               <td className="py-3 px-3 align-top text-slate-700 whitespace-nowrap tabular-nums">
                                 {branding?.phone || '—'}
                               </td>
-                              <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <td className="py-3 px-3 align-top whitespace-nowrap tabular-nums">
                                 <span
-                                  className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${
-                                    profile.role === 'admin'
-                                      ? 'bg-emerald-50 text-[#14532D] border border-emerald-200'
-                                      : 'bg-slate-100 text-slate-700 border border-slate-200'
-                                  }`}
+                                  className={
+                                    rowQuota.allowed
+                                      ? 'text-slate-700 font-medium'
+                                      : 'text-red-700 font-semibold'
+                                  }
                                 >
-                                  {profile.role === 'admin' ? 'Admin' : 'User'}
+                                  {rowQuota.usedLabel}
                                 </span>
+                              </td>
+                              <td className="py-3 px-3 align-top text-center whitespace-nowrap">
+                                {isRowAdmin ? (
+                                  <span
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-slate-900 text-white"
+                                    title="Admins always have unlimited Premium access"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Premium</span>
+                                  </span>
+                                ) : !hasProfileDoc ? (
+                                  <span className="text-[11px] text-slate-400 italic">—</span>
+                                ) : (
+                                  <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 bg-slate-100">
+                                    {(
+                                      [
+                                        { id: 'free', label: 'Free' },
+                                        { id: 'basic', label: 'Basic' },
+                                        { id: 'premium', label: 'Premium' },
+                                      ] as const
+                                    ).map((opt) => {
+                                      const active = rowPlan === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          disabled={isUpdating}
+                                          onClick={() => {
+                                            if (active) return;
+                                            void handleChangeUserPlan(profile, opt.id);
+                                          }}
+                                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer disabled:opacity-60 ${
+                                            active
+                                              ? opt.id === 'premium'
+                                                ? 'bg-slate-900 text-white shadow-sm'
+                                                : opt.id === 'basic'
+                                                ? 'bg-[#14532D] text-white shadow-sm'
+                                                : 'bg-white text-slate-900 shadow-sm'
+                                              : 'text-slate-600 hover:text-slate-900'
+                                          }`}
+                                          title={
+                                            opt.id === 'premium'
+                                              ? 'Premium (Rs 500/mo — All Unlimited)'
+                                              : opt.id === 'basic'
+                                              ? 'Basic (Rs 300/mo — 30/day, 3 schools, no watermark)'
+                                              : 'Free (5 papers / 30 days, 1 school, watermark)'
+                                          }
+                                        >
+                                          {active && !isUpdating && <Check className="w-3 h-3" />}
+                                          {active && isUpdating && (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          )}
+                                          <span>{opt.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-3 align-top text-right text-slate-600 whitespace-nowrap tabular-nums">
                                 {formatFirestoreDate(profile.createdAt)}

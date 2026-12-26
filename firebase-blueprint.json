@@ -21,6 +21,9 @@
         "email": { "type": "string", "format": "email", "maxLength": 200 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "role": { "type": "string", "enum": ["user", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "basic", "premium"], "description": "Subscription tier managed by admins." },
+        "isPro": { "type": "boolean", "description": "True when user is on Basic or Premium plan." },
+        "planUpdatedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -153,6 +156,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["classId", "subjectId", "chapterId", "usedQuestionIds", "updatedAt"]
+    },
+    "UserUsage": {
+      "title": "UserUsage",
+      "description": "Server-guarded paper generation counters enforcing Free (5/30 days) and Basic (30/day) limits.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalGenerated": { "type": "number" },
+        "dailyDate": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "dailyCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "totalGenerated", "dailyDate", "dailyCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -187,6 +203,14 @@
     "/savedPapers/{paperId}": {
       "schema": { "$ref": "#/entities/SavedPaper" },
       "description": "Saved examination papers isolated per owner."
+    },
+    "/schoolBranding/{userId}/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolBranding" },
+      "description": "Additional school profiles per user for Basic (up to 3) and Premium (unlimited) plans."
+    },
+    "/userUsage/{userId}": {
+      "schema": { "$ref": "#/entities/UserUsage" },
+      "description": "Per-user paper generation usage counters."
     },
     "/chapterRotation/{rotationId}": {
       "schema": { "$ref": "#/entities/ChapterRotation" },

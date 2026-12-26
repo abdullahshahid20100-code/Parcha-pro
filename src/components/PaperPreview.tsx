@@ -47,6 +47,7 @@ export interface PaperPreviewProps {
   includeAnswerKey: boolean;
   questions: PaperQuestionSnapshot[];
   attemptCounts?: SectionAttemptCounts;
+  hideAppBranding?: boolean;
   editMode?: boolean;
   onUpdateMeta?: (patch: PaperMetaPatch) => void;
   onUpdateQuestion?: (sourceIndex: number, patch: Partial<PaperQuestionSnapshot>) => void;
@@ -325,6 +326,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     includeAnswerKey,
     questions,
     attemptCounts,
+    hideAppBranding = false,
     editMode = false,
     onUpdateMeta,
     onUpdateQuestion,
@@ -640,30 +642,35 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     [className, subjectName, title, exportPaperSheets, exportAnswerSheets, getAnswerKeyText]
   );
 
-  // Subtle background watermark: user's uploaded school logo (when present) + ParchaPro app name watermark
-  const renderWatermark = () => (
-    <div
-      className="pointer-events-none select-none absolute inset-0 flex flex-col items-center justify-center gap-6 z-0 overflow-hidden"
-      aria-hidden="true"
-    >
-      {hasLogo ? (
-        <>
-          <img
-            src={branding!.logoDataUrl}
-            alt=""
-            className="w-[380px] h-[380px] max-w-[64%] max-h-[42%] object-contain opacity-[0.13]"
-          />
-          <span className="font-display text-[46px] font-bold uppercase tracking-[0.26em] text-black opacity-[0.14] -rotate-[18deg] whitespace-nowrap">
+  // Subtle background watermark: user's uploaded school logo (when present) + ParchaPro app name watermark (Free plan only)
+  const renderWatermark = () => {
+    if (hideAppBranding && !hasLogo) return null;
+    return (
+      <div
+        className="pointer-events-none select-none absolute inset-0 flex flex-col items-center justify-center gap-6 z-0 overflow-hidden"
+        aria-hidden="true"
+      >
+        {hasLogo ? (
+          <>
+            <img
+              src={branding!.logoDataUrl}
+              alt=""
+              className="w-[380px] h-[380px] max-w-[64%] max-h-[42%] object-contain opacity-[0.13]"
+            />
+            {!hideAppBranding && (
+              <span className="font-display text-[46px] font-bold uppercase tracking-[0.26em] text-black opacity-[0.14] -rotate-[18deg] whitespace-nowrap">
+                ParchaPro
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="font-display text-[70px] font-bold uppercase tracking-[0.2em] text-black opacity-[0.16] -rotate-[28deg] whitespace-nowrap">
             ParchaPro
           </span>
-        </>
-      ) : (
-        <span className="font-display text-[70px] font-bold uppercase tracking-[0.2em] text-black opacity-[0.16] -rotate-[28deg] whitespace-nowrap">
-          ParchaPro
-        </span>
-      )}
-    </div>
-  );
+        )}
+      </div>
+    );
+  };
 
   const renderPaperHeader = (allowEdit: boolean) => {
     const syllabusText =
@@ -1063,11 +1070,17 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
   };
 
   const renderSheetFooter = (leftLabel: string, pageIdx: number, totalCount: number) => (
-    <div className="relative z-10 pt-2 border-t border-neutral-300 grid grid-cols-3 items-center text-[9.5px] text-neutral-700 shrink-0 h-[24px]">
+    <div
+      className={`relative z-10 pt-2 border-t border-neutral-300 grid items-center text-[9.5px] text-neutral-700 shrink-0 h-[24px] ${
+        hideAppBranding ? 'grid-cols-2' : 'grid-cols-3'
+      }`}
+    >
       <span className="tabular-nums truncate text-left">{leftLabel}</span>
-      <span className="text-center font-semibold tracking-tight whitespace-nowrap text-neutral-800">
-        Powered by Parcha<span className="text-[#14532D]">Pro</span>
-      </span>
+      {!hideAppBranding && (
+        <span className="text-center font-semibold tracking-tight whitespace-nowrap text-neutral-800">
+          Powered by Parcha<span className="text-[#14532D]">Pro</span>
+        </span>
+      )}
       <span className="font-semibold tabular-nums whitespace-nowrap text-right">
         Page {pageIdx + 1} of {totalCount}
       </span>

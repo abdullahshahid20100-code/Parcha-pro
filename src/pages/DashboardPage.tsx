@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   Download,
   KeyRound,
   Loader2,
+  Lock,
   Plus,
   Printer,
   RefreshCw,
@@ -65,7 +66,19 @@ import {
 type WorkspaceTab = 'builder' | 'preview';
 
 export function DashboardPage() {
-  const { user, branding, isAdmin } = useAuth();
+  const {
+    user,
+    branding,
+    schools,
+    activeSchoolKey,
+    setActiveSchoolKey,
+    isAdmin,
+    plan,
+    isPro,
+    quota,
+    recordPaperGeneration,
+    refreshUser,
+  } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Catalog state (live from Firestore)
@@ -121,11 +134,42 @@ export function DashboardPage() {
   const [previewEditMode, setPreviewEditMode] = useState(true);
   const [generatingPaper, setGeneratingPaper] = useState(false);
   const [savingPaper, setSavingPaper] = useState(false);
+  const [refreshingPlan, setRefreshingPlan] = useState(false);
   const [notice, setNotice] = useState<{
     tone: 'info' | 'success' | 'error';
     text: string;
     whatsappUrl?: string;
+    isProGate?: boolean;
   } | null>(null);
+
+  const showProLockedNotice = useCallback(
+    (featureName: string) => {
+      setNotice({
+        tone: 'info',
+        text: `"${featureName}" requires Basic (Rs 300/month) or Premium (Rs 500/month). Ask the admin to activate your plan for ${user?.email || ''}, then click Refresh Plan.`,
+        isProGate: true,
+      });
+    },
+    [user?.email]
+  );
+
+  const handleRefreshPlan = async () => {
+    setRefreshingPlan(true);
+    try {
+      await refreshUser();
+      setNotice({
+        tone: 'success',
+        text: 'Plan status refreshed.',
+      });
+    } catch {
+      setNotice({
+        tone: 'error',
+        text: 'Could not refresh plan status right now.',
+      });
+    } finally {
+      setRefreshingPlan(false);
+    }
+  };
 
   // Load classes, subjects, chapters from Firestore
   useEffect(() => {
@@ -281,6 +325,17 @@ export function DashboardPage() {
   };
 
   const handleAutoGenerate = async () => {
+    if (!quota.allowed) {
+      setNotice({
+        tone: 'error',
+        text:
+          quota.message ||
+          'Paper generation limit reached for your current plan. Upgrade to Basic (Rs 300/month) or Premium (Rs 500/month).',
+        isProGate: true,
+      });
+      return;
+    }
+
     if (questionPool.length === 0) {
       setNotice({
         tone: 'error',
@@ -363,6 +418,9 @@ export function DashboardPage() {
           chapterPoolSizes
         );
       }
+
+      // Persist paper generation usage count for Free (5/30d) and Basic (30/day) limits
+      void recordPaperGeneration();
 
       const parts: string[] = [`Generated ${result.questions.length} fresh questions.`];
       if (sharedUsedIds.size > 0 && result.excludedReusedCount === 0) {
@@ -577,6 +635,10 @@ export function DashboardPage() {
   ]);
 
   const handleDownloadPaperPdf = async () => {
+    if (!isPro) {
+      showProLockedNotice('Download Paper PDF');
+      return;
+    }
     if (selectedQuestions.length === 0) {
       setNotice({ tone: 'error', text: 'Add at least one question before downloading PDF.' });
       return;
@@ -600,6 +662,10 @@ export function DashboardPage() {
   };
 
   const handleDownloadAnswerKeyPdf = async () => {
+    if (!isPro) {
+      showProLockedNotice('Download Answer Key PDF');
+      return;
+    }
     if (selectedQuestions.length === 0) {
       setNotice({ tone: 'error', text: 'Add at least one question before downloading the Answer Key.' });
       return;
@@ -623,6 +689,10 @@ export function DashboardPage() {
   };
 
   const handleWhatsAppShare = async () => {
+    if (!isPro) {
+      showProLockedNotice('WhatsApp Answer Key Share');
+      return;
+    }
     if (selectedQuestions.length === 0) {
       setNotice({ tone: 'error', text: 'Add at least one question before sharing the Answer Key.' });
       return;
@@ -657,6 +727,10 @@ export function DashboardPage() {
   };
 
   const handleCopyAnswerKey = async () => {
+    if (!isPro) {
+      showProLockedNotice('Copy Answer Key');
+      return;
+    }
     const text = previewRef.current?.getAnswerKeyText() || '';
     if (!text) return;
     try {
@@ -791,6 +865,24 @@ export function DashboardPage() {
         >
           <span className="flex-1 min-w-[200px]">{notice.text}</span>
           <div className="flex items-center gap-3 shrink-0">
+            {notice.isProGate && (
+              <>
+                <Link
+                  to="/plans"
+                  className="font-semibold text-slate-900 underline whitespace-nowrap"
+                >
+                  View Plans
+                </Link>
+                <button
+                  type="button"
+                  disabled={refreshingPlan}
+                  onClick={() => void handleRefreshPlan()}
+                  className="font-semibold text-[#14532D] underline whitespace-nowrap disabled:opacity-60"
+                >
+                  {refreshingPlan ? 'Checking...' : 'Refresh Plan'}
+                </button>
+              </>
+            )}
             {notice.whatsappUrl && (
               <a
                 href={notice.whatsappUrl}
@@ -831,14 +923,30 @@ export function DashboardPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-4">
-                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
+                <label
+                  className={`inline-flex items-center gap-2 font-medium ${
+                    isPro ? 'cursor-pointer text-slate-700' : 'cursor-pointer text-slate-500'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    checked={previewEditMode}
-                    onChange={(e) => setPreviewEditMode(e.target.checked)}
+                    checked={isPro && previewEditMode}
+                    onChange={(e) => {
+                      if (!isPro) {
+                        showProLockedNotice('Click any text to edit');
+                        return;
+                      }
+                      setPreviewEditMode(e.target.checked);
+                    }}
                     className="accent-[#14532D] w-4 h-4 rounded"
                   />
                   <span>Click any text to edit</span>
+                  {!isPro && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold uppercase text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                      <Lock className="w-2.5 h-2.5" />
+                      Pro
+                    </span>
+                  )}
                 </label>
 
                 <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
@@ -862,10 +970,17 @@ export function DashboardPage() {
               >
                 {exporting === 'paper' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
+                ) : isPro ? (
                   <Download className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
                 )}
                 <span>Download Paper PDF</span>
+                {!isPro && (
+                  <span className="text-[9px] uppercase font-bold px-1 py-0.5 rounded bg-white/20">
+                    Pro
+                  </span>
+                )}
               </button>
 
               <button
@@ -876,10 +991,17 @@ export function DashboardPage() {
               >
                 {exporting === 'answer' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
+                ) : isPro ? (
                   <KeyRound className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-700" />
                 )}
                 <span>Download Answer Key PDF</span>
+                {!isPro && (
+                  <span className="text-[9px] uppercase font-bold px-1 py-0.5 rounded bg-amber-100 text-amber-800">
+                    Pro
+                  </span>
+                )}
               </button>
 
               <button
@@ -890,10 +1012,17 @@ export function DashboardPage() {
               >
                 {exporting === 'whatsapp' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
+                ) : isPro ? (
                   <Share2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
                 )}
                 <span>WhatsApp Answer Key</span>
+                {!isPro && (
+                  <span className="text-[9px] uppercase font-bold px-1 py-0.5 rounded bg-white/20">
+                    Pro
+                  </span>
+                )}
               </button>
 
               <button
@@ -904,8 +1033,10 @@ export function DashboardPage() {
               >
                 {copiedAnswers ? (
                   <Check className="w-3.5 h-3.5 text-[#14532D]" />
-                ) : (
+                ) : isPro ? (
                   <Copy className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-700" />
                 )}
                 <span>{copiedAnswers ? 'Copied' : 'Copy Key'}</span>
               </button>
@@ -936,7 +1067,8 @@ export function DashboardPage() {
             includeAnswerKey={includeAnswerKey}
             questions={selectedQuestions}
             attemptCounts={attemptCounts}
-            editMode={previewEditMode}
+            hideAppBranding={isPro}
+            editMode={isPro && previewEditMode}
             onUpdateMeta={handleUpdateMeta}
             onUpdateQuestion={handleUpdateQuestion}
             onPageCountChange={handlePageCountChange}
@@ -944,6 +1076,50 @@ export function DashboardPage() {
         </div>
       ) : (
         <div className="max-w-7xl space-y-6">
+          {/* Plan Quota & School Switcher Strip */}
+          <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="font-semibold text-slate-900">
+                Plan:{' '}
+                <span className={plan === 'free' ? 'text-slate-700' : 'text-[#14532D]'}>
+                  {plan === 'premium'
+                    ? 'Premium (Rs 500/mo)'
+                    : plan === 'basic'
+                    ? 'Basic (Rs 300/mo)'
+                    : 'Free (30-Day Trial)'}
+                </span>
+              </span>
+              <span className={quota.allowed ? 'text-slate-600 tabular-nums' : 'text-red-700 font-semibold tabular-nums'}>
+                Papers: {quota.usedLabel}
+              </span>
+              {!isPro && (
+                <Link to="/plans" className="text-[#14532D] font-semibold underline">
+                  Upgrade Plan
+                </Link>
+              )}
+            </div>
+
+            {schools.length > 1 && (
+              <label className="inline-flex items-center gap-2 text-slate-600">
+                <span className="font-medium whitespace-nowrap">Active School:</span>
+                <select
+                  value={activeSchoolKey}
+                  onChange={(e) => setActiveSchoolKey(e.target.value)}
+                  className="px-2.5 py-1 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                >
+                  {schools.map((s) => {
+                    const key = s.id || 'primary';
+                    return (
+                      <option key={key} value={key}>
+                        {s.schoolName}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            )}
+          </div>
+
           {/* Paper Configuration Card */}
           <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
@@ -1480,11 +1656,22 @@ export function DashboardPage() {
                 <button
                   type="button"
                   disabled={chapters.length === 0}
-                  onClick={() => setImageModalOpen(true)}
+                  onClick={() => {
+                    if (!isPro) {
+                      showProLockedNotice('Scan Image to Paper');
+                      return;
+                    }
+                    setImageModalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
-                  <Camera className="w-3.5 h-3.5" />
+                  {isPro ? <Camera className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                   <span>Scan Image to Paper</span>
+                  {!isPro && (
+                    <span className="text-[9px] uppercase font-bold px-1 py-0.5 rounded bg-white/20">
+                      Pro
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1640,7 +1827,7 @@ export function DashboardPage() {
       />
 
       <ImageQuestionExtractorModal
-        open={imageModalOpen}
+        open={isPro && imageModalOpen}
         onClose={() => setImageModalOpen(false)}
         onCommit={handleImageExtractCommit}
         classes={classes}

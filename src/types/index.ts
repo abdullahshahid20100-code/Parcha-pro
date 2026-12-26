@@ -2,6 +2,8 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'user' | 'admin';
 
+export type UserPlan = 'free' | 'basic' | 'premium';
+
 export type LanguageMode = 'en' | 'ur' | 'bilingual';
 
 export type QuestionType = 'mcq' | 'short' | 'long' | 'grammar_en' | 'grammar_ur';
@@ -15,11 +17,23 @@ export interface UserProfile {
   email: string;
   displayName: string;
   role: UserRole;
+  plan?: UserPlan;
+  isPro?: boolean;
+  planUpdatedAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
 
+export interface UserUsage {
+  uid: string;
+  totalGenerated: number;
+  dailyDate: string;
+  dailyCount: number;
+  updatedAt?: Timestamp;
+}
+
 export interface SchoolBranding {
+  id?: string;
   uid: string;
   schoolName: string;
   tagline?: string;

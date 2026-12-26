@@ -8,6 +8,7 @@ import { AuthPage } from './pages/AuthPage.tsx';
 import { BrandingPage } from './pages/BrandingPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
+import { PlansPage } from './pages/PlansPage.tsx';
 import { SavedPapersPage } from './pages/SavedPapersPage.tsx';
 
 function FullPageLoader() {
@@ -57,6 +58,14 @@ export default function App() {
               element={
                 <ProtectedRoute>
                   <BrandingPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/plans"
+              element={
+                <ProtectedRoute>
+                  <PlansPage />
                 </ProtectedRoute>
               }
             />

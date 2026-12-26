@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Building2,
+  Crown,
   FilePlus2,
   FolderOpen,
   Home,
@@ -22,7 +23,7 @@ interface LayoutProps {
 }
 
 export function Layout({ title, subtitle, actions, children }: LayoutProps) {
-  const { user, profile, branding, isAdmin, logout, resendVerificationEmail, refreshUser } = useAuth();
+  const { user, profile, branding, isAdmin, plan, logout, resendVerificationEmail, refreshUser } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [verifyMessage, setVerifyMessage] = useState('');
@@ -37,6 +38,7 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
     { to: '/dashboard', label: 'Paper Builder', icon: FilePlus2, end: false },
     { to: '/saved-papers', label: 'Saved Papers', icon: FolderOpen, end: false },
     { to: '/branding', label: 'School Branding', icon: Building2, end: false },
+    { to: '/plans', label: 'Plans & Pricing', icon: Crown, end: false },
     { to: '/admin', label: 'Admin Panel', icon: ShieldCheck, end: false },
   ];
 
@@ -103,7 +105,21 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
             {profile?.displayName || user?.displayName || 'Teacher'}
           </p>
           <p className="truncate">{user?.email}</p>
-          <p className="mt-0.5 text-slate-500 capitalize">Role: {isAdmin ? 'Admin' : 'User'}</p>
+          <p className="mt-0.5 text-slate-500 flex items-center gap-1.5">
+            <span>Role: {isAdmin ? 'Admin' : 'User'}</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                plan === 'premium'
+                  ? 'font-semibold text-slate-900'
+                  : plan === 'basic'
+                  ? 'font-semibold text-[#14532D]'
+                  : 'text-slate-500'
+              }
+            >
+              {plan === 'premium' ? 'Premium' : plan === 'basic' ? 'Basic' : 'Free'}
+            </span>
+          </p>
         </div>
         <button
           type="button"

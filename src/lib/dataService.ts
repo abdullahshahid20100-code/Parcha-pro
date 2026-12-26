@@ -84,6 +84,87 @@ export async function saveSchoolBranding(
   }
 }
 
+export async function listExtraSchools(uid: string): Promise<SchoolBranding[]> {
+  const path = `schoolBranding/${uid}/schools`;
+  try {
+    const snap = await getDocs(query(collection(db, 'schoolBranding', uid, 'schools'), limit(100)));
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<SchoolBranding, 'id'>),
+      }))
+      .sort((a, b) => tsMillis(b.updatedAt) - tsMillis(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createExtraSchool(
+  uid: string,
+  input: {
+    schoolName: string;
+    tagline?: string;
+    address: string;
+    phone: string;
+    contactEmail?: string;
+    logoDataUrl?: string;
+  }
+): Promise<string> {
+  const path = `schoolBranding/${uid}/schools`;
+  try {
+    const ref = await addDoc(collection(db, 'schoolBranding', uid, 'schools'), {
+      uid,
+      schoolName: input.schoolName.trim().slice(0, 160),
+      address: input.address.trim().slice(0, 300),
+      phone: input.phone.trim().slice(0, 60),
+      tagline: (input.tagline || '').trim().slice(0, 200),
+      contactEmail: (input.contactEmail || '').trim().slice(0, 160),
+      logoDataUrl: (input.logoDataUrl || '').trim(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateExtraSchool(
+  uid: string,
+  schoolId: string,
+  input: {
+    schoolName: string;
+    tagline?: string;
+    address: string;
+    phone: string;
+    contactEmail?: string;
+    logoDataUrl?: string;
+  }
+): Promise<void> {
+  const path = `schoolBranding/${uid}/schools/${schoolId}`;
+  try {
+    await updateDoc(doc(db, 'schoolBranding', uid, 'schools', schoolId), {
+      schoolName: input.schoolName.trim().slice(0, 160),
+      address: input.address.trim().slice(0, 300),
+      phone: input.phone.trim().slice(0, 60),
+      tagline: (input.tagline || '').trim().slice(0, 200),
+      contactEmail: (input.contactEmail || '').trim().slice(0, 160),
+      logoDataUrl: (input.logoDataUrl || '').trim(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteExtraSchool(uid: string, schoolId: string): Promise<void> {
+  const path = `schoolBranding/${uid}/schools/${schoolId}`;
+  try {
+    await deleteDoc(doc(db, 'schoolBranding', uid, 'schools', schoolId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Profiles & School Brandings (Admin read lists)
 // -----------------------------------------------------------------------------
@@ -114,6 +195,128 @@ export async function listAllSchoolBranding(): Promise<SchoolBranding[]> {
       .sort((a, b) => tsMillis(b.updatedAt) - tsMillis(a.updatedAt));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function setUserProStatus(uid: string, isPro: boolean): Promise<void> {
+  await setUserPlan(uid, isPro ? 'basic' : 'free');
+}
+
+export async function setUserPlan(uid: string, plan: 'free' | 'basic' | 'premium'): Promise<void> {
+  const path = `profiles/${uid}`;
+  try {
+    await updateDoc(doc(db, 'profiles', uid), {
+      plan,
+      isPro: plan !== 'free',
+      planUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Paper Generation Usage Counters
+// -----------------------------------------------------------------------------
+export async function getUserUsage(uid: string): Promise<{
+  uid: string;
+  totalGenerated: number;
+  dailyDate: string;
+  dailyCount: number;
+} | null> {
+  const path = `userUsage/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'userUsage', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      uid: string;
+      totalGenerated?: number;
+      dailyDate?: string;
+      dailyCount?: number;
+    };
+    return {
+      uid: data.uid || uid,
+      totalGenerated: Number(data.totalGenerated) || 0,
+      dailyDate: String(data.dailyDate || ''),
+      dailyCount: Number(data.dailyCount) || 0,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function listAllUserUsage(): Promise<
+  Array<{ uid: string; totalGenerated: number; dailyDate: string; dailyCount: number }>
+> {
+  const path = 'userUsage';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    return snap.docs.map((d) => {
+      const data = d.data() as {
+        uid?: string;
+        totalGenerated?: number;
+        dailyDate?: string;
+        dailyCount?: number;
+      };
+      return {
+        uid: data.uid || d.id,
+        totalGenerated: Number(data.totalGenerated) || 0,
+        dailyDate: String(data.dailyDate || ''),
+        dailyCount: Number(data.dailyCount) || 0,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function incrementPaperUsage(uid: string): Promise<{
+  uid: string;
+  totalGenerated: number;
+  dailyDate: string;
+  dailyCount: number;
+}> {
+  const path = `userUsage/${uid}`;
+  const today = new Date().toISOString().slice(0, 10);
+  const ref = doc(db, 'userUsage', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid,
+        totalGenerated: 1,
+        dailyDate: today,
+        dailyCount: 1,
+        updatedAt: serverTimestamp(),
+      });
+      return { uid, totalGenerated: 1, dailyDate: today, dailyCount: 1 };
+    }
+    const existing = snap.data() as {
+      totalGenerated?: number;
+      dailyDate?: string;
+      dailyCount?: number;
+    };
+    const nextTotal = (Number(existing.totalGenerated) || 0) + 1;
+    const prevDate = String(existing.dailyDate || '');
+    const safeDate = today >= prevDate ? today : prevDate;
+    const nextDailyCount =
+      safeDate === prevDate ? (Number(existing.dailyCount) || 0) + 1 : 1;
+
+    await updateDoc(ref, {
+      totalGenerated: nextTotal,
+      dailyDate: safeDate,
+      dailyCount: nextDailyCount,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      uid,
+      totalGenerated: nextTotal,
+      dailyDate: safeDate,
+      dailyCount: nextDailyCount,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
