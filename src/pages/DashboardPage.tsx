@@ -20,7 +20,11 @@ import {
 } from 'lucide-react';
 import { ImageQuestionExtractorModal } from '../components/ImageQuestionExtractorModal.tsx';
 import { Layout } from '../components/Layout.tsx';
-import { PaperPreview, type PaperPreviewHandle } from '../components/PaperPreview.tsx';
+import {
+  PaperPreview,
+  type PaperMetaPatch,
+  type PaperPreviewHandle,
+} from '../components/PaperPreview.tsx';
 import { QuestionFormModal } from '../components/QuestionFormModal.tsx';
 import { BilingualText } from '../components/UrduText.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
@@ -54,6 +58,7 @@ import {
   type PaperQuestionSnapshot,
   type Question,
   type QuestionType,
+  type SectionAttemptCounts,
   type Subject,
 } from '../types/index.ts';
 
@@ -86,17 +91,19 @@ export function DashboardPage() {
   const [language, setLanguage] = useState<LanguageMode>('bilingual');
   const [includeAnswerKey, setIncludeAnswerKey] = useState(false);
 
-  // Auto-generate counts
+  // Auto-generate counts & optional section target marks (auto-calculates "Any X" choice)
   const [counts, setCounts] = useState<AutoGenerateCounts>({
     mcq: 5,
-    short: 4,
+    short: 6,
     long: 2,
     grammar_en: 0,
     grammar_ur: 0,
   });
+  const [sectionTargetMarks, setSectionTargetMarks] = useState<Partial<Record<QuestionType, string>>>({});
 
   // Selected paper questions + history of previously generated IDs (non-repeat)
   const [selectedQuestions, setSelectedQuestions] = useState<PaperQuestionSnapshot[]>([]);
+  const [attemptCounts, setAttemptCounts] = useState<SectionAttemptCounts>({});
   const [previousGeneratedIds, setPreviousGeneratedIds] = useState<string[]>([]);
 
   // UI state
@@ -111,6 +118,7 @@ export function DashboardPage() {
   const [pageCounts, setPageCounts] = useState({ paper: 1, answerKey: 1 });
   const [exporting, setExporting] = useState<null | 'paper' | 'answer' | 'whatsapp'>(null);
   const [copiedAnswers, setCopiedAnswers] = useState(false);
+  const [previewEditMode, setPreviewEditMode] = useState(true);
   const [generatingPaper, setGeneratingPaper] = useState(false);
   const [savingPaper, setSavingPaper] = useState(false);
   const [notice, setNotice] = useState<{
@@ -168,6 +176,7 @@ export function DashboardPage() {
         setLanguage(paper.language || 'bilingual');
         setIncludeAnswerKey(Boolean(paper.includeAnswerKey));
         setSelectedQuestions(paper.questions || []);
+        setAttemptCounts(paper.attemptCounts || {});
         setPreviousGeneratedIds(paper.previousQuestionIds || []);
         if (searchParams.get('preview') === '1') {
           setActiveTab('preview');
@@ -228,7 +237,23 @@ export function DashboardPage() {
     [selectedChapterIds, chapters]
   );
 
-  const computedMarks = useMemo(() => computeTotalMarks(selectedQuestions), [selectedQuestions]);
+  const computedMarks = useMemo(
+    () => computeTotalMarks(selectedQuestions, attemptCounts),
+    [selectedQuestions, attemptCounts]
+  );
+  const selectedCountsByType = useMemo(() => {
+    const map: Record<QuestionType, number> = {
+      mcq: 0,
+      short: 0,
+      long: 0,
+      grammar_en: 0,
+      grammar_ur: 0,
+    };
+    selectedQuestions.forEach((q) => {
+      map[q.type] += 1;
+    });
+    return map;
+  }, [selectedQuestions]);
   const selectedIdsSet = useMemo(
     () => new Set(selectedQuestions.map((q) => q.id)),
     [selectedQuestions]
@@ -297,10 +322,26 @@ export function DashboardPage() {
         return;
       }
 
+      // Auto-derive "Any X" choice count per section whenever user provided a target section marks value
+      const autoAttempts: SectionAttemptCounts = {};
+      (['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).forEach((t) => {
+        const rawTarget = Number(sectionTargetMarks[t]);
+        if (!Number.isFinite(rawTarget) || rawTarget <= 0) return;
+        const secItems = result.questions.filter((q) => q.type === t);
+        if (secItems.length < 2) return;
+        const perMark = Number(secItems[0]?.marks) || 1;
+        if (perMark <= 0) return;
+        const derived = Math.max(1, Math.min(secItems.length, Math.round(rawTarget / perMark)));
+        if (derived < secItems.length) {
+          autoAttempts[t] = derived;
+        }
+      });
+
       const newIds = result.questions.map((q) => q.id);
       setSelectedQuestions(result.questions);
+      setAttemptCounts(autoAttempts);
       setPreviousGeneratedIds(newIds);
-      setTargetTotalMarks(computeTotalMarks(result.questions));
+      setTargetTotalMarks(computeTotalMarks(result.questions, autoAttempts));
 
       // Record newly picked IDs back to shared chapter rotation
       const pickedByChapter = new Map<string, string[]>();
@@ -464,6 +505,7 @@ export function DashboardPage() {
         language,
         includeAnswerKey,
         questions: selectedQuestions,
+        attemptCounts,
         previousQuestionIds: previousGeneratedIds,
       };
       if (editingPaperId) {
@@ -492,6 +534,25 @@ export function DashboardPage() {
       prev.paper === paper && prev.answerKey === answerKey ? prev : { paper, answerKey }
     );
   }, []);
+
+  const handleUpdateMeta = useCallback((patch: PaperMetaPatch) => {
+    if (patch.title !== undefined) setPaperTitle(patch.title);
+    if (patch.timeAllowed !== undefined) setTimeAllowed(patch.timeAllowed);
+    if (patch.examDate !== undefined) setExamDate(patch.examDate);
+    if (patch.instructions !== undefined) setInstructions(patch.instructions);
+  }, []);
+
+  const handleUpdateQuestion = useCallback(
+    (sourceIndex: number, patch: Partial<PaperQuestionSnapshot>) => {
+      setSelectedQuestions((prev) => {
+        if (sourceIndex < 0 || sourceIndex >= prev.length) return prev;
+        const next = [...prev];
+        next[sourceIndex] = { ...next[sourceIndex], ...patch };
+        return next;
+      });
+    },
+    []
+  );
 
   const answerKeyWhatsAppUrl = useMemo(() => {
     const text = formatAnswerKeyWhatsAppText({
@@ -769,15 +830,27 @@ export function DashboardPage() {
                 <span className="font-semibold text-slate-900">{computedMarks} Marks</span>
               </div>
 
-              <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
-                <input
-                  type="checkbox"
-                  checked={includeAnswerKey}
-                  onChange={(e) => setIncludeAnswerKey(e.target.checked)}
-                  className="accent-[#14532D] w-4 h-4 rounded"
-                />
-                <span>Show Answer Key below paper</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={previewEditMode}
+                    onChange={(e) => setPreviewEditMode(e.target.checked)}
+                    className="accent-[#14532D] w-4 h-4 rounded"
+                  />
+                  <span>Click any text to edit</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={includeAnswerKey}
+                    onChange={(e) => setIncludeAnswerKey(e.target.checked)}
+                    className="accent-[#14532D] w-4 h-4 rounded"
+                  />
+                  <span>Show Answer Key below paper</span>
+                </label>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
@@ -862,6 +935,10 @@ export function DashboardPage() {
             language={language}
             includeAnswerKey={includeAnswerKey}
             questions={selectedQuestions}
+            attemptCounts={attemptCounts}
+            editMode={previewEditMode}
+            onUpdateMeta={handleUpdateMeta}
+            onUpdateQuestion={handleUpdateQuestion}
             onPageCountChange={handlePageCountChange}
           />
         </div>
@@ -1081,26 +1158,46 @@ export function DashboardPage() {
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1">
                     {(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).map(
                       (typeKey) => (
-                        <div key={typeKey}>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        <div key={typeKey} className="space-y-1.5">
+                          <label className="block text-[11px] font-medium text-slate-700 truncate">
                             {QUESTION_TYPE_LABELS[typeKey].short}{' '}
                             <span className="text-slate-400 tabular-nums">
                               ({poolCountsByType[typeKey]})
                             </span>
                           </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            value={counts[typeKey]}
-                            onChange={(e) =>
-                              setCounts((prev) => ({
-                                ...prev,
-                                [typeKey]: Math.max(0, Number(e.target.value) || 0),
-                              }))
-                            }
-                            className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
-                          />
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              value={counts[typeKey]}
+                              onChange={(e) =>
+                                setCounts((prev) => ({
+                                  ...prev,
+                                  [typeKey]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                }))
+                              }
+                              placeholder="Qty"
+                              title="How many questions to print (no limit)"
+                              aria-label={`${QUESTION_TYPE_LABELS[typeKey].short} question count`}
+                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              step={0.5}
+                              value={sectionTargetMarks[typeKey] ?? ''}
+                              onChange={(e) =>
+                                setSectionTargetMarks((prev) => ({
+                                  ...prev,
+                                  [typeKey]: e.target.value,
+                                }))
+                              }
+                              placeholder="Marks"
+                              title="Optional section marks (auto-sets Any X choice)"
+                              aria-label={`${QUESTION_TYPE_LABELS[typeKey].short} target marks`}
+                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#14532D]"
+                            />
+                          </div>
                         </div>
                       )
                     )}
@@ -1154,7 +1251,10 @@ export function DashboardPage() {
                 {selectedQuestions.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setSelectedQuestions([])}
+                    onClick={() => {
+                      setSelectedQuestions([]);
+                      setAttemptCounts({});
+                    }}
                     className="text-red-700 hover:underline whitespace-nowrap"
                   >
                     Clear All
@@ -1162,6 +1262,118 @@ export function DashboardPage() {
                 )}
               </div>
             </div>
+
+            {selectedQuestions.length > 0 &&
+              (['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).some(
+                (t) => selectedCountsByType[t] >= 1
+              ) && (
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 space-y-2.5">
+                  <p className="text-[11px] font-semibold text-slate-700">
+                    Section Marks &amp; Choice Calculator — type section <strong>Marks</strong> (e.g. 10 for Short) and <strong>Any X</strong> sets automatically, or type any number directly (no limit).
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[])
+                      .filter((t) => selectedCountsByType[t] >= 1)
+                      .map((typeKey) => {
+                        const secItems = selectedQuestions.filter((q) => q.type === typeKey);
+                        const totalInSec = secItems.length;
+                        const perMark = Number(secItems[0]?.marks) || 1;
+                        const currentAttempt =
+                          attemptCounts[typeKey] && attemptCounts[typeKey]! < totalInSec
+                            ? attemptCounts[typeKey]!
+                            : undefined;
+                        const effectiveAttempt = currentAttempt ?? totalInSec;
+                        const sectionMarksNow =
+                          Math.round(
+                            secItems
+                              .slice(0, effectiveAttempt)
+                              .reduce((sum, q) => sum + (Number(q.marks) || 0), 0) * 100
+                          ) / 100;
+
+                        return (
+                          <div
+                            key={typeKey}
+                            className="bg-white border border-slate-300 rounded-md px-3 py-2 space-y-1.5 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900">
+                                {QUESTION_TYPE_LABELS[typeKey].short} ({totalInSec})
+                              </span>
+                              <span className="text-[11px] font-semibold text-[#14532D] tabular-nums">
+                                {currentAttempt ? `Any ${currentAttempt}` : `All ${totalInSec}`} · {sectionMarksNow}m
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+                                <span>Target Marks</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={0.5}
+                                  value={sectionTargetMarks[typeKey] ?? ''}
+                                  placeholder={String(sectionMarksNow)}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    setSectionTargetMarks((prev) => ({
+                                      ...prev,
+                                      [typeKey]: raw,
+                                    }));
+                                    const num = Number(raw);
+                                    if (!raw.trim() || !Number.isFinite(num) || num <= 0) {
+                                      setAttemptCounts((prev) => {
+                                        const next = { ...prev };
+                                        delete next[typeKey];
+                                        return next;
+                                      });
+                                      return;
+                                    }
+                                    const derived = Math.max(
+                                      1,
+                                      Math.min(totalInSec, Math.round(num / perMark))
+                                    );
+                                    setAttemptCounts((prev) => {
+                                      const next = { ...prev };
+                                      if (derived >= totalInSec) {
+                                        delete next[typeKey];
+                                      } else {
+                                        next[typeKey] = derived;
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className="px-2 py-1 text-xs text-slate-900 border border-slate-300 rounded tabular-nums focus:outline-none focus:border-[#14532D]"
+                                />
+                              </label>
+                              <label className="flex flex-col gap-0.5 text-[10px] text-slate-500">
+                                <span>Attempt (Any)</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={currentAttempt ?? ''}
+                                  placeholder={`All (${totalInSec})`}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const val = Math.floor(Number(raw));
+                                    setAttemptCounts((prev) => {
+                                      const next = { ...prev };
+                                      if (!raw.trim() || !Number.isFinite(val) || val < 1 || val >= totalInSec) {
+                                        delete next[typeKey];
+                                      } else {
+                                        next[typeKey] = val;
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className="px-2 py-1 text-xs font-semibold text-[#14532D] border border-slate-300 rounded tabular-nums focus:outline-none focus:border-[#14532D]"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
 
             {selectedQuestions.length === 0 ? (
               <p className="py-8 text-center text-sm text-slate-500">

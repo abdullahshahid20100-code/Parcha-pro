@@ -1,4 +1,9 @@
-import type { PaperQuestionSnapshot, Question, QuestionType } from '../types/index.ts';
+import type {
+  PaperQuestionSnapshot,
+  Question,
+  QuestionType,
+  SectionAttemptCounts,
+} from '../types/index.ts';
 
 export interface AutoGenerateCounts {
   mcq: number;
@@ -86,7 +91,35 @@ export function autoGeneratePaperQuestions(
   return { questions: selected, excludedReusedCount, shortfalls };
 }
 
-export function computeTotalMarks(questions: PaperQuestionSnapshot[]): number {
-  const sum = questions.reduce((acc, q) => acc + (Number(q.marks) || 0), 0);
+export function computeSectionMarks(
+  items: PaperQuestionSnapshot[],
+  attemptCount?: number
+): number {
+  const validLimit =
+    typeof attemptCount === 'number' &&
+    Number.isFinite(attemptCount) &&
+    attemptCount >= 1 &&
+    attemptCount < items.length
+      ? Math.floor(attemptCount)
+      : items.length;
+  const subset = items.slice(0, validLimit);
+  const sum = subset.reduce((acc, q) => acc + (Number(q.marks) || 0), 0);
   return Math.round(sum * 100) / 100;
+}
+
+export function computeTotalMarks(
+  questions: PaperQuestionSnapshot[],
+  attemptCounts?: SectionAttemptCounts
+): number {
+  const byType = new Map<QuestionType, PaperQuestionSnapshot[]>();
+  for (const q of questions) {
+    const arr = byType.get(q.type) || [];
+    arr.push(q);
+    byType.set(q.type, arr);
+  }
+  let total = 0;
+  for (const [type, items] of byType.entries()) {
+    total += computeSectionMarks(items, attemptCounts?.[type]);
+  }
+  return Math.round(total * 100) / 100;
 }

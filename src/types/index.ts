@@ -99,6 +99,8 @@ export interface PaperQuestionSnapshot {
   chapterId?: string;
 }
 
+export type SectionAttemptCounts = Partial<Record<QuestionType, number>>;
+
 export interface SavedPaper {
   id: string;
   ownerId: string;
@@ -116,6 +118,7 @@ export interface SavedPaper {
   language: LanguageMode;
   includeAnswerKey: boolean;
   questions: PaperQuestionSnapshot[];
+  attemptCounts?: SectionAttemptCounts;
   previousQuestionIds?: string[];
   createdAt?: Timestamp;
   updatedAt?: Timestamp;

@@ -167,7 +167,7 @@ service cloud.firestore {
 
     function isValidSavedPaper(data) {
       return data.keys().hasAll(['ownerId', 'title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'language', 'includeAnswerKey', 'questions', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'instructions', 'language', 'includeAnswerKey', 'questions', 'previousQuestionIds', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'instructions', 'language', 'includeAnswerKey', 'questions', 'attemptCounts', 'previousQuestionIds', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         isValidId(data.classId) &&
@@ -183,6 +183,7 @@ service cloud.firestore {
         (data.language == 'en' || data.language == 'ur' || data.language == 'bilingual') &&
         data.includeAnswerKey is bool &&
         data.questions is list && data.questions.size() <= 150 && (data.questions.size() == 0 || data.questions[0] is map) &&
+        (!('attemptCounts' in data) || (data.attemptCounts is map && data.attemptCounts.size() <= 5)) &&
         (!('previousQuestionIds' in data) || (data.previousQuestionIds is list && data.previousQuestionIds.size() <= 200 && (data.previousQuestionIds.size() == 0 || data.previousQuestionIds[0] is string))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -392,7 +393,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'instructions', 'language', 'includeAnswerKey', 'questions', 'previousQuestionIds', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'classId', 'className', 'subjectId', 'subjectName', 'chapterIds', 'chapterNames', 'examDate', 'timeAllowed', 'totalMarks', 'instructions', 'language', 'includeAnswerKey', 'questions', 'attemptCounts', 'previousQuestionIds', 'updatedAt']) &&
         (existing().ownerId == request.auth.uid || isAdmin());
       allow delete: if isSignedIn() && isValidId(paperId) && (
         existing().ownerId == request.auth.uid ||

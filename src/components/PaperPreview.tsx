@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
 } from 'react';
 import {
   QUESTION_TYPE_LABELS,
@@ -14,15 +15,23 @@ import {
   type PaperQuestionSnapshot,
   type QuestionType,
   type SchoolBranding,
+  type SectionAttemptCounts,
 } from '../types/index.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
+import { computeSectionMarks } from '../lib/paperGenerator.ts';
 import {
   buildPdfFilename,
   captureSheetsToPdfBlob,
   formatAnswerKeyWhatsAppText,
   triggerBlobDownload,
 } from '../lib/pdfAndShare.ts';
-import { BilingualText } from './UrduText.tsx';
+
+export interface PaperMetaPatch {
+  title?: string;
+  timeAllowed?: string;
+  examDate?: string;
+  instructions?: string;
+}
 
 export interface PaperPreviewProps {
   branding: SchoolBranding | null;
@@ -37,6 +46,10 @@ export interface PaperPreviewProps {
   language: LanguageMode;
   includeAnswerKey: boolean;
   questions: PaperQuestionSnapshot[];
+  attemptCounts?: SectionAttemptCounts;
+  editMode?: boolean;
+  onUpdateMeta?: (patch: PaperMetaPatch) => void;
+  onUpdateQuestion?: (sourceIndex: number, patch: Partial<PaperQuestionSnapshot>) => void;
   onPageCountChange?: (paperPages: number, answerKeyPages: number) => void;
 }
 
@@ -67,8 +80,9 @@ interface GroupedSection {
   type: QuestionType;
   sectionNumber: number;
   sectionMarks: number;
+  attemptCount?: number;
   isUrduSection: boolean;
-  items: PaperQuestionSnapshot[];
+  items: Array<{ q: PaperQuestionSnapshot; sourceIndex: number }>;
 }
 
 interface AtomicBlock {
@@ -78,6 +92,7 @@ interface AtomicBlock {
   partLabelEn?: string;
   partLabelUr?: string;
   question?: PaperQuestionSnapshot;
+  sourceIndex?: number;
   questionIndex?: number;
 }
 
@@ -86,8 +101,8 @@ interface AnswerBlock {
   kind: 'ans-section-header' | 'ans-mcq-grid' | 'ans-item';
   type: QuestionType;
   label: string;
-  answeredMcqs?: Array<{ q: PaperQuestionSnapshot; idx: number }>;
-  item?: { q: PaperQuestionSnapshot; idx: number };
+  answeredMcqs?: Array<{ q: PaperQuestionSnapshot; sourceIndex: number; idx: number }>;
+  item?: { q: PaperQuestionSnapshot; sourceIndex: number; idx: number };
 }
 
 function computePaperCode(
@@ -107,11 +122,13 @@ function computePaperCode(
 
 function formatPrintTimestamp(): string {
   const now = new Date();
-  const datePart = now.toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).replace(/ /g, '-');
+  const datePart = now
+    .toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })
+    .replace(/ /g, '-');
   const timePart = now.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
@@ -120,19 +137,96 @@ function formatPrintTimestamp(): string {
   return `${datePart} ${timePart}`;
 }
 
+function InlineEditable({
+  value,
+  onCommit,
+  editable,
+  multiline = false,
+  dir,
+  className = '',
+  placeholder = '',
+}: {
+  value: string;
+  onCommit?: (next: string) => void;
+  editable: boolean;
+  multiline?: boolean;
+  dir?: 'ltr' | 'rtl';
+  className?: string;
+  placeholder?: string;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (document.activeElement !== el && el.textContent !== value) {
+      el.textContent = value;
+    }
+  }, [value]);
+
+  if (!editable || !onCommit) {
+    return (
+      <span dir={dir} className={className}>
+        {value || placeholder}
+      </span>
+    );
+  }
+
+  const handleBlur = () => {
+    const next = (ref.current?.textContent ?? '').replace(/\u00a0/g, ' ').trim();
+    if (next !== value.trim()) {
+      onCommit(next);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLSpanElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (ref.current) ref.current.textContent = value;
+      ref.current?.blur();
+    } else if (!multiline && e.key === 'Enter') {
+      e.preventDefault();
+      ref.current?.blur();
+    }
+  };
+
+  return (
+    <span
+      ref={ref}
+      contentEditable
+      suppressContentEditableWarning
+      role="textbox"
+      aria-multiline={multiline}
+      dir={dir}
+      onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
+      title="Click to edit text"
+      className={`paper-editable inline-block min-w-[24px] empty:before:content-[attr(data-placeholder)] empty:before:text-neutral-400 ${className}`}
+      data-placeholder={placeholder}
+    >
+      {value}
+    </span>
+  );
+}
+
 function NotchedField({
   label,
   value,
   className = '',
   valueClassName = '',
   align = 'center',
+  editable = false,
+  onCommit,
 }: {
   label: string;
   value?: string | number;
   className?: string;
   valueClassName?: string;
   align?: 'left' | 'center';
+  editable?: boolean;
+  onCommit?: (next: string) => void;
 }) {
+  const strVal = String(value ?? '');
   return (
     <div
       className={`relative border border-black px-2 pt-[7px] pb-[3px] min-h-[30px] flex items-center ${
@@ -142,13 +236,24 @@ function NotchedField({
       <span className="absolute -top-[6.5px] left-1.5 bg-white px-1 text-[8.5px] font-bold leading-none text-black whitespace-nowrap">
         {label}
       </span>
-      <span
-        className={`text-[10.5px] font-bold text-black leading-tight truncate w-full ${
-          align === 'center' ? 'text-center' : 'text-left'
-        } ${valueClassName}`}
-      >
-        {value ?? ''}
-      </span>
+      {editable && onCommit ? (
+        <InlineEditable
+          value={strVal}
+          editable
+          onCommit={onCommit}
+          className={`text-[10.5px] font-bold text-black leading-tight w-full ${
+            align === 'center' ? 'text-center' : 'text-left'
+          } ${valueClassName}`}
+        />
+      ) : (
+        <span
+          className={`text-[10.5px] font-bold text-black leading-tight truncate w-full ${
+            align === 'center' ? 'text-center' : 'text-left'
+          } ${valueClassName}`}
+        >
+          {strVal}
+        </span>
+      )}
     </div>
   );
 }
@@ -219,6 +324,10 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     language,
     includeAnswerKey,
     questions,
+    attemptCounts,
+    editMode = false,
+    onUpdateMeta,
+    onUpdateQuestion,
     onPageCountChange,
   },
   ref
@@ -241,24 +350,33 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
 
   const grouped: GroupedSection[] = useMemo(() => {
     let secNum = 0;
+    const indexed = questions.map((q, sourceIndex) => ({ q, sourceIndex }));
     return SECTION_ORDER.map((type) => ({
       type,
-      items: questions.filter((q) => q.type === type),
+      items: indexed.filter((entry) => entry.q.type === type),
     }))
       .filter((g) => g.items.length > 0)
       .map((g) => {
         secNum += 1;
-        const marks =
-          Math.round(g.items.reduce((s, q) => s + (Number(q.marks) || 0), 0) * 100) / 100;
+        const rawAttempt = attemptCounts?.[g.type];
+        const effectiveAttempt =
+          typeof rawAttempt === 'number' && rawAttempt >= 1 && rawAttempt < g.items.length
+            ? Math.floor(rawAttempt)
+            : undefined;
+        const marks = computeSectionMarks(
+          g.items.map((e) => e.q),
+          effectiveAttempt
+        );
         return {
           type: g.type,
           sectionNumber: secNum,
           sectionMarks: marks,
+          attemptCount: effectiveAttempt,
           isUrduSection: g.type === 'grammar_ur' || isUrduPrimary,
           items: g.items,
         };
       });
-  }, [questions, isUrduPrimary]);
+  }, [questions, isUrduPrimary, attemptCounts]);
 
   const mcqItems = useMemo(
     () => grouped.find((g) => g.type === 'mcq')?.items || [],
@@ -296,12 +414,13 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
         kind: 'section-header',
         group,
       });
-      group.items.forEach((q, idx) => {
+      group.items.forEach(({ q, sourceIndex }, idx) => {
         list.push({
-          key: `q-${group.type}-${q.id}-${idx}`,
+          key: `q-${group.type}-${q.id}-${sourceIndex}`,
           kind: 'question',
           group,
           question: q,
+          sourceIndex,
           questionIndex: idx,
         });
       });
@@ -313,7 +432,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     const list: AnswerBlock[] = [];
     for (const group of grouped) {
       const answered = group.items
-        .map((q, idx) => ({ q, idx: idx + 1 }))
+        .map(({ q, sourceIndex }, idx) => ({ q, sourceIndex, idx: idx + 1 }))
         .filter(
           ({ q }) =>
             (q.type === 'mcq' && typeof q.correctOptionIndex === 'number') ||
@@ -337,7 +456,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
       } else {
         answered.forEach((entry) => {
           list.push({
-            key: `ans-item-${group.type}-${entry.q.id}-${entry.idx}`,
+            key: `ans-item-${group.type}-${entry.q.id}-${entry.sourceIndex}`,
             kind: 'ans-item',
             type: group.type,
             label: QUESTION_TYPE_LABELS[group.type].label,
@@ -521,28 +640,34 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     [className, subjectName, title, exportPaperSheets, exportAnswerSheets, getAnswerKeyText]
   );
 
-  // Subtle centered logo watermark placed behind all sheet content (same logo uploaded by user)
-  const renderWatermark = () => {
-    if (!hasLogo) return null;
-    return (
-      <div
-        className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-0"
-        aria-hidden="true"
-      >
-        <img
-          src={branding!.logoDataUrl}
-          alt=""
-          className="w-[410px] h-[410px] max-w-[66%] max-h-[46%] object-contain opacity-[0.11]"
-        />
-      </div>
-    );
-  };
+  // Subtle background watermark: user's uploaded school logo (when present) + ParchaPro app name watermark
+  const renderWatermark = () => (
+    <div
+      className="pointer-events-none select-none absolute inset-0 flex flex-col items-center justify-center gap-6 z-0 overflow-hidden"
+      aria-hidden="true"
+    >
+      {hasLogo ? (
+        <>
+          <img
+            src={branding!.logoDataUrl}
+            alt=""
+            className="w-[380px] h-[380px] max-w-[64%] max-h-[42%] object-contain opacity-[0.13]"
+          />
+          <span className="font-display text-[46px] font-bold uppercase tracking-[0.26em] text-black opacity-[0.14] -rotate-[18deg] whitespace-nowrap">
+            ParchaPro
+          </span>
+        </>
+      ) : (
+        <span className="font-display text-[70px] font-bold uppercase tracking-[0.2em] text-black opacity-[0.16] -rotate-[28deg] whitespace-nowrap">
+          ParchaPro
+        </span>
+      )}
+    </div>
+  );
 
-  // Classic Pakistani academy paper header: centered school title + address, logo left, notched field box grid right
-  const renderPaperHeader = () => {
+  const renderPaperHeader = (allowEdit: boolean) => {
     const syllabusText =
       chapterNames.length > 0 ? chapterNames.join(', ') : 'All Selected Chapters';
-    const examLabel = [title || 'Examination Paper', examDate].filter(Boolean).join(' — ');
     const bubbleCount = Math.min(mcqItems.length, 40);
     const bubbleCols = 4;
     const perCol = Math.ceil(bubbleCount / bubbleCols);
@@ -601,7 +726,13 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             {/* Row 2: Subject Name | Time Allowed | Total Marks | Exam Date */}
             <div className="grid grid-cols-12 gap-2">
               <NotchedField label="Subject Name" value={subjectName || '—'} className="col-span-4" />
-              <NotchedField label="Time Allowed" value={timeAllowed || ''} className="col-span-3" />
+              <NotchedField
+                label="Time Allowed"
+                value={timeAllowed || ''}
+                className="col-span-3"
+                editable={allowEdit}
+                onCommit={(next) => onUpdateMeta?.({ timeAllowed: next })}
+              />
               <NotchedField
                 label="Total Marks"
                 value={totalMarks}
@@ -613,6 +744,8 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
                 value={examDate || ''}
                 className="col-span-3"
                 valueClassName="tabular-nums"
+                editable={allowEdit}
+                onCommit={(next) => onUpdateMeta?.({ examDate: next })}
               />
             </div>
 
@@ -626,9 +759,11 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
               />
               <NotchedField
                 label="Exam"
-                value={examLabel}
+                value={title || 'Examination Paper'}
                 align="left"
                 className="col-span-5"
+                editable={allowEdit}
+                onCommit={(next) => onUpdateMeta?.({ title: next })}
               />
             </div>
           </div>
@@ -671,17 +806,24 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           </div>
         )}
 
-        {instructions && instructions.trim() && (
+        {(instructions?.trim() || allowEdit) && (
           <p className="mt-1.5 text-[10px] text-neutral-800 italic">
             <span className="font-bold not-italic">Instructions: </span>
-            {instructions}
+            <InlineEditable
+              value={instructions || ''}
+              editable={allowEdit}
+              multiline
+              placeholder="Click to add instructions"
+              onCommit={(next) => onUpdateMeta?.({ instructions: next })}
+              className="italic"
+            />
           </p>
         )}
       </div>
     );
   };
 
-  const renderPaperBlock = (block: AtomicBlock) => {
+  const renderPaperBlock = (block: AtomicBlock, allowEdit: boolean) => {
     if (block.kind === 'part-banner') {
       return (
         <div className="pt-2 pb-1">
@@ -698,12 +840,15 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     if (block.kind === 'section-header') {
       const { group } = block;
       const meta = QUESTION_TYPE_LABELS[group.type];
-      const count = group.items.length;
-      const perMark = count > 0 ? Math.round((group.sectionMarks / count) * 100) / 100 : 0;
+      const effectiveCount = group.attemptCount ?? group.items.length;
+      const subset = group.items.slice(0, effectiveCount);
+      const perMark =
+        effectiveCount > 0 ? Math.round((group.sectionMarks / effectiveCount) * 100) / 100 : 0;
       const isUniform =
-        count > 0 && group.items.every((q) => Math.abs((Number(q.marks) || 0) - perMark) < 0.01);
+        effectiveCount > 0 &&
+        subset.every((e) => Math.abs((Number(e.q.marks) || 0) - perMark) < 0.01);
       const marksLabel = isUniform
-        ? `(${perMark} x ${count} = ${group.sectionMarks})`
+        ? `(${perMark} x ${effectiveCount} = ${group.sectionMarks})`
         : `[${group.sectionMarks} ${group.sectionMarks === 1 ? 'Mark' : 'Marks'}]`;
 
       return (
@@ -723,13 +868,22 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
               {group.isUrduSection ? (
                 <>
                   سوال نمبر {group.sectionNumber}: {meta.labelUr}
+                  {group.attemptCount && (
+                    <span className="font-urdu font-semibold mr-2">
+                      (کوئی سے {group.attemptCount} حل کریں)
+                    </span>
+                  )}
                 </>
               ) : (
                 <>
                   Q{group.sectionNumber}. {meta.label}
+                  {group.attemptCount && (
+                    <span className="font-bold ml-1.5">(Any {group.attemptCount})</span>
+                  )}
                   {language === 'bilingual' && (
                     <span className="font-urdu font-normal ml-2.5 text-[13px]" dir="rtl">
-                      ({meta.labelUr})
+                      ({meta.labelUr}
+                      {group.attemptCount ? ` - کوئی سے ${group.attemptCount}` : ''})
                     </span>
                   )}
                 </>
@@ -744,8 +898,13 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     }
 
     const q = block.question!;
+    const sIdx = block.sourceIndex ?? -1;
     const idx = block.questionIndex ?? 0;
     const qIsUrdu = q.language === 'ur' || block.group.type === 'grammar_ur';
+    const showEnglish = q.language !== 'ur' && Boolean(q.questionText);
+    const showUrdu =
+      (q.language === 'ur' || q.language === 'bilingual') &&
+      Boolean(q.questionTextUr || (q.language === 'ur' && q.questionText));
 
     return (
       <div className="py-1 print-break-inside-avoid text-[12px] leading-[1.48]">
@@ -755,14 +914,49 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           <span className="font-bold tabular-nums shrink-0 w-6">
             {qIsUrdu ? `(${idx + 1})` : `${idx + 1}.`}
           </span>
-          <div className="flex-1 min-w-0">
-            <BilingualText
-              text={q.questionText}
-              textUr={q.questionTextUr}
-              language={q.language}
-              className="text-black"
-              urduClassName="text-[14.5px] text-black"
-            />
+          <div className="flex-1 min-w-0 space-y-0.5">
+            {showEnglish && (
+              <div>
+                <InlineEditable
+                  value={q.questionText}
+                  editable={allowEdit && sIdx >= 0}
+                  multiline
+                  dir="ltr"
+                  className="text-black w-full"
+                  onCommit={(next) => onUpdateQuestion?.(sIdx, { questionText: next })}
+                />
+              </div>
+            )}
+
+            {showUrdu && (
+              <div dir="rtl" className="text-right">
+                <InlineEditable
+                  value={q.questionTextUr || q.questionText}
+                  editable={allowEdit && sIdx >= 0}
+                  multiline
+                  dir="rtl"
+                  className="font-urdu text-[14.5px] leading-[2.2] text-black w-full text-right"
+                  onCommit={(next) =>
+                    onUpdateQuestion?.(
+                      sIdx,
+                      q.language === 'ur'
+                        ? { questionTextUr: next, questionText: next }
+                        : { questionTextUr: next }
+                    )
+                  }
+                />
+              </div>
+            )}
+
+            {!showEnglish && !showUrdu && (
+              <InlineEditable
+                value={q.questionText || q.questionTextUr || ''}
+                editable={allowEdit && sIdx >= 0}
+                multiline
+                className="text-black w-full"
+                onCommit={(next) => onUpdateQuestion?.(sIdx, { questionText: next })}
+              />
+            )}
 
             {q.type === 'mcq' && q.options && q.options.length > 0 && (
               <div
@@ -779,7 +973,17 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
                     <span className="font-bold shrink-0">
                       ({qIsUrdu ? OPTION_LETTERS_UR[optIdx] : OPTION_LETTERS[optIdx]})
                     </span>
-                    <span className="break-words min-w-0">{opt}</span>
+                    <InlineEditable
+                      value={opt}
+                      editable={allowEdit && sIdx >= 0}
+                      dir={qIsUrdu ? 'rtl' : 'ltr'}
+                      className="break-words min-w-0 flex-1"
+                      onCommit={(next) => {
+                        const updated = [...(q.options || ['', '', '', ''])];
+                        updated[optIdx] = next;
+                        onUpdateQuestion?.(sIdx, { options: updated });
+                      }}
+                    />
                   </div>
                 ))}
               </div>
@@ -807,7 +1011,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     </div>
   );
 
-  const renderAnswerBlock = (block: AnswerBlock) => {
+  const renderAnswerBlock = (block: AnswerBlock, allowEdit: boolean) => {
     if (block.kind === 'ans-section-header') {
       return (
         <div className="pt-3 pb-1.5">
@@ -845,112 +1049,125 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             isUrduAns ? 'font-urdu text-[14px] leading-[2.1] flex-1 text-right' : 'flex-1'
           }
         >
-          {entry.q.answerText}
+          <InlineEditable
+            value={entry.q.answerText || ''}
+            editable={allowEdit && entry.sourceIndex >= 0}
+            multiline
+            dir={isUrduAns ? 'rtl' : 'ltr'}
+            className="w-full"
+            onCommit={(next) => onUpdateQuestion?.(entry.sourceIndex, { answerText: next })}
+          />
         </div>
       </div>
     );
   };
+
+  const renderSheetFooter = (leftLabel: string, pageIdx: number, totalCount: number) => (
+    <div className="relative z-10 pt-2 border-t border-neutral-300 grid grid-cols-3 items-center text-[9.5px] text-neutral-700 shrink-0 h-[24px]">
+      <span className="tabular-nums truncate text-left">{leftLabel}</span>
+      <span className="text-center font-semibold tracking-tight whitespace-nowrap text-neutral-800">
+        Powered by Parcha<span className="text-[#14532D]">Pro</span>
+      </span>
+      <span className="font-semibold tabular-nums whitespace-nowrap text-right">
+        Page {pageIdx + 1} of {totalCount}
+      </span>
+    </div>
+  );
 
   const renderPaperSheetNode = (
     blocks: AtomicBlock[],
     pageIdx: number,
     totalCount: number,
     isExport: boolean
-  ) => (
-    <div
-      key={`${isExport ? 'exp' : 'vis'}-paper-${pageIdx}`}
-      data-a4-sheet={isExport ? 'paper' : undefined}
-      className="a4-page-box font-paper-en text-black bg-white"
-    >
-      {renderWatermark()}
+  ) => {
+    const allowEdit = Boolean(editMode && !isExport);
+    return (
+      <div
+        key={`${isExport ? 'exp' : 'vis'}-paper-${pageIdx}`}
+        data-a4-sheet={isExport ? 'paper' : undefined}
+        className="a4-page-box font-paper-en text-black bg-white"
+      >
+        {renderWatermark()}
 
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-        {pageIdx === 0 ? (
-          renderPaperHeader()
-        ) : (
-          <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
-            <span className="truncate">
-              {branding?.schoolName ? `${branding.schoolName} — ` : ''}
-              {title || 'Examination Paper'} (Code: {paperCode})
-            </span>
-            <span className="whitespace-nowrap ml-3">
-              {className} · {subjectName}
-            </span>
-          </div>
-        )}
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col">
+          {pageIdx === 0 ? (
+            renderPaperHeader(allowEdit)
+          ) : (
+            <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
+              <span className="truncate">
+                {branding?.schoolName ? `${branding.schoolName} — ` : ''}
+                {title || 'Examination Paper'} (Code: {paperCode})
+              </span>
+              <span className="whitespace-nowrap ml-3">
+                {className} · {subjectName}
+              </span>
+            </div>
+          )}
 
-        {questions.length === 0 ? (
-          <div className="py-16 text-center text-sm text-slate-500 border border-dashed border-slate-300 rounded mt-6">
-            No questions selected yet. Choose chapters and click Auto Generate or select questions from the bank.
-          </div>
-        ) : (
-          <div>
-            {blocks.map((b) => (
-              <div key={b.key}>{renderPaperBlock(b)}</div>
-            ))}
-          </div>
-        )}
+          {questions.length === 0 ? (
+            <div className="py-16 text-center text-sm text-slate-500 border border-dashed border-slate-300 rounded mt-6">
+              No questions selected yet. Choose chapters and click Auto Generate or select questions from the bank.
+            </div>
+          ) : (
+            <div>
+              {blocks.map((b) => (
+                <div key={b.key}>{renderPaperBlock(b, allowEdit)}</div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {renderSheetFooter(`Print Date/Time: ${printStamp}`, pageIdx, totalCount)}
       </div>
-
-      <div className="relative z-10 pt-2 border-t border-neutral-300 flex items-center justify-between text-[9.5px] text-neutral-700 shrink-0 h-[24px]">
-        <span className="tabular-nums truncate">Print Date/Time: {printStamp}</span>
-        <span className="font-semibold tabular-nums whitespace-nowrap ml-4">
-          Page {pageIdx + 1} of {totalCount}
-        </span>
-      </div>
-    </div>
-  );
+    );
+  };
 
   const renderAnswerSheetNode = (
     blocks: AnswerBlock[],
     pageIdx: number,
     totalCount: number,
     isExport: boolean
-  ) => (
-    <div
-      key={`${isExport ? 'exp' : 'vis'}-ans-${pageIdx}`}
-      data-a4-sheet={isExport ? 'answer-key' : undefined}
-      className="a4-page-box font-paper-en text-black bg-white"
-    >
-      {renderWatermark()}
+  ) => {
+    const allowEdit = Boolean(editMode && !isExport);
+    return (
+      <div
+        key={`${isExport ? 'exp' : 'vis'}-ans-${pageIdx}`}
+        data-a4-sheet={isExport ? 'answer-key' : undefined}
+        className="a4-page-box font-paper-en text-black bg-white"
+      >
+        {renderWatermark()}
 
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-        {pageIdx === 0 ? (
-          renderAnswerHeader()
-        ) : (
-          <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
-            <span className="truncate">
-              Answer Key — {title || 'Examination Paper'} (Code: {paperCode})
-            </span>
-            <span className="whitespace-nowrap ml-3">
-              {className} · {subjectName}
-            </span>
-          </div>
-        )}
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col">
+          {pageIdx === 0 ? (
+            renderAnswerHeader()
+          ) : (
+            <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
+              <span className="truncate">
+                Answer Key — {title || 'Examination Paper'} (Code: {paperCode})
+              </span>
+              <span className="whitespace-nowrap ml-3">
+                {className} · {subjectName}
+              </span>
+            </div>
+          )}
 
-        {!hasAnswerKeyContent ? (
-          <p className="text-xs text-neutral-600 text-center italic py-10">
-            No reference answers were recorded for the selected questions.
-          </p>
-        ) : (
-          <div>
-            {blocks.map((b) => (
-              <div key={b.key}>{renderAnswerBlock(b)}</div>
-            ))}
-          </div>
-        )}
+          {!hasAnswerKeyContent ? (
+            <p className="text-xs text-neutral-600 text-center italic py-10">
+              No reference answers were recorded for the selected questions.
+            </p>
+          ) : (
+            <div>
+              {blocks.map((b) => (
+                <div key={b.key}>{renderAnswerBlock(b, allowEdit)}</div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {renderSheetFooter(`Answer Key · Code: ${paperCode}`, pageIdx, totalCount)}
       </div>
-
-      <div className="relative z-10 pt-2 border-t border-neutral-300 flex items-center justify-between text-[9.5px] text-neutral-700 shrink-0 h-[24px]">
-        <span className="truncate">
-          Answer Key · {branding?.schoolName || title || 'Examination Paper'} · Code: {paperCode}
-        </span>
-        <span className="font-semibold tabular-nums whitespace-nowrap ml-4">
-          Page {pageIdx + 1} of {totalCount}
-        </span>
-      </div>
-    </div>
-  );
+    );
+  };
 
   const visibleSheetCount =
     paperPages.length + (includeAnswerKey && questions.length > 0 ? answerPages.length : 0);
@@ -961,7 +1178,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     <div ref={outerContainerRef} className="w-full">
       {/* Hidden exact-width measurement layer (never printed, never visible) */}
       <div className="a4-page-measure font-paper-en text-black" aria-hidden="true">
-        <div ref={paperMeasureHeaderRef}>{renderPaperHeader()}</div>
+        <div ref={paperMeasureHeaderRef}>{renderPaperHeader(false)}</div>
         {paperBlocks.map((b) => (
           <div
             key={`m-${b.key}`}
@@ -969,7 +1186,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
               paperMeasureBlocksRef.current[b.key] = el;
             }}
           >
-            {renderPaperBlock(b)}
+            {renderPaperBlock(b, false)}
           </div>
         ))}
         <div ref={ansMeasureHeaderRef}>{renderAnswerHeader()}</div>
@@ -980,7 +1197,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
               ansMeasureBlocksRef.current[b.key] = el;
             }}
           >
-            {renderAnswerBlock(b)}
+            {renderAnswerBlock(b, false)}
           </div>
         ))}
       </div>

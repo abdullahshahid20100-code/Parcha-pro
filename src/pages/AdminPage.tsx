@@ -7,9 +7,11 @@ import {
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { AdminPasscodeGate } from '../components/AdminPasscodeGate.tsx';
 import { ImageQuestionExtractorModal } from '../components/ImageQuestionExtractorModal.tsx';
@@ -27,8 +29,10 @@ import {
   deleteClass,
   deleteQuestion,
   deleteSubject,
+  listAllSchoolBranding,
   listChapters,
   listClasses,
+  listProfiles,
   listQuestions,
   listSubjects,
   updateChapter,
@@ -38,6 +42,7 @@ import {
   type QuestionInput,
 } from '../lib/dataService.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
+import { isValidLogoSrc } from '../lib/imageUtils.ts';
 import {
   QUESTION_TYPE_LABELS,
   type AcademicClass,
@@ -46,10 +51,25 @@ import {
   type LanguageMode,
   type Question,
   type QuestionType,
+  type SchoolBranding,
   type Subject,
+  type UserProfile,
 } from '../types/index.ts';
 
-type AdminTab = 'curriculum' | 'questions' | 'import';
+type AdminTab = 'curriculum' | 'questions' | 'import' | 'users';
+
+function formatFirestoreDate(value?: { toDate?: () => Date }): string {
+  if (!value || typeof value.toDate !== 'function') return '—';
+  try {
+    return value.toDate().toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return '—';
+  }
+}
 
 interface ParsedImportRow {
   rowNum: number;
@@ -79,7 +99,11 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [brandings, setBrandings] = useState<SchoolBranding[]>([]);
+  const [userSearch, setUserSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshingUsers, setRefreshingUsers] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   // Class form
@@ -125,22 +149,44 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     if (!user) return;
     setLoading(true);
     try {
-      const [cls, sub, chap, qs] = await Promise.all([
+      const [cls, sub, chap, qs, profs, brands] = await Promise.all([
         listClasses(true),
         listSubjects(undefined, true),
         listChapters(undefined, true),
         listQuestions(user.uid, isAdmin),
+        isAdmin ? listProfiles() : Promise.resolve([]),
+        isAdmin ? listAllSchoolBranding() : Promise.resolve([]),
       ]);
       setClasses(cls);
       setSubjects(sub);
       setChapters(chap);
       setQuestions(qs);
+      setProfiles(profs);
+      setBrandings(brands);
     } catch (err) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
     } finally {
       setLoading(false);
     }
   }, [user, isAdmin]);
+
+  const handleRefreshUsers = async () => {
+    if (!isAdmin) return;
+    setRefreshingUsers(true);
+    setNotice(null);
+    try {
+      const [profs, brands] = await Promise.all([
+        listProfiles(),
+        listAllSchoolBranding(),
+      ]);
+      setProfiles(profs);
+      setBrandings(brands);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setRefreshingUsers(false);
+    }
+  };
 
   useEffect(() => {
     void loadAll();
@@ -524,31 +570,86 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
 
   const validImportCount = parsedRows.filter((r) => r.valid).length;
 
+  const userRows = useMemo(() => {
+    const brandingByUid = new Map<string, SchoolBranding>();
+    brandings.forEach((b) => brandingByUid.set(b.uid, b));
+
+    const seenUids = new Set<string>();
+    const combined: Array<{ profile: UserProfile; branding?: SchoolBranding }> = [];
+
+    profiles.forEach((profile) => {
+      seenUids.add(profile.uid);
+      combined.push({ profile, branding: brandingByUid.get(profile.uid) });
+    });
+
+    // Include any school branding docs whose profile doc is not present
+    brandings.forEach((branding) => {
+      if (seenUids.has(branding.uid)) return;
+      combined.push({
+        profile: {
+          uid: branding.uid,
+          email: branding.contactEmail || '—',
+          displayName: branding.schoolName || 'School User',
+          role: 'user',
+        },
+        branding,
+      });
+    });
+
+    return combined;
+  }, [profiles, brandings]);
+
+  const filteredUserRows = useMemo(() => {
+    const term = userSearch.trim().toLowerCase();
+    if (!term) return userRows;
+    return userRows.filter(({ profile, branding }) => {
+      return (
+        (profile.displayName || '').toLowerCase().includes(term) ||
+        (profile.email || '').toLowerCase().includes(term) ||
+        (branding?.schoolName || '').toLowerCase().includes(term) ||
+        (branding?.phone || '').toLowerCase().includes(term) ||
+        (branding?.address || '').toLowerCase().includes(term)
+      );
+    });
+  }, [userRows, userSearch]);
+
+  const schoolsAddedCount = useMemo(
+    () => userRows.filter((r) => Boolean(r.branding?.schoolName?.trim())).length,
+    [userRows]
+  );
+
+  const adminCount = useMemo(
+    () => userRows.filter((r) => r.profile.role === 'admin').length,
+    [userRows]
+  );
+
   return (
     <Layout
       title="Admin Panel"
-      subtitle="Manage Classes, Subjects, Chapters, Question Bank, and Bulk Imports"
+      subtitle="Manage Classes, Subjects, Chapters, Question Bank, Bulk Imports, and Users"
       actions={
-            <div className="flex items-center gap-2">
-              <div className="flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200 overflow-x-auto max-w-full">
                 {(
                   [
                     { k: 'curriculum', label: 'Curriculum' },
                     { k: 'questions', label: 'Question Bank' },
                     { k: 'import', label: 'Bulk Import' },
+                    { k: 'users', label: `Users (${userRows.length})` },
                   ] as const
                 ).map((t) => (
                   <button
                     key={t.k}
                     type="button"
                     onClick={() => setTab(t.k)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                       tab === t.k
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {t.label}
+                    {t.k === 'users' && <Users className="w-3.5 h-3.5" />}
+                    <span>{t.label}</span>
                   </button>
                 ))}
               </div>
@@ -1103,7 +1204,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               </div>
             )}
           </section>
-        ) : (
+        ) : tab === 'import' ? (
           <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
               <div>
@@ -1284,6 +1385,162 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                 </div>
               </div>
             )}
+          </section>
+        ) : (
+          <section className="space-y-4">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-3 gap-3 sm:gap-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  Total Users
+                </p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {userRows.length}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  Schools Added
+                </p>
+                <p className="mt-1 text-2xl font-bold text-[#14532D] tabular-nums">
+                  {schoolsAddedCount}
+                </p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  Admins
+                </p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                  {adminCount}
+                </p>
+              </div>
+            </div>
+
+            {/* Users Table Card */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Registered Users &amp; Schools ({filteredUserRows.length})
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Every account that logs in and the school or academy branding they have saved.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search name, email, school..."
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={refreshingUsers || !isAdmin}
+                    onClick={() => void handleRefreshUsers()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                    title="Refresh users list"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingUsers ? 'animate-spin' : ''}`}
+                    />
+                    <span className="hidden sm:inline">Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {!isAdmin ? (
+                <div className="py-10 text-center text-sm text-slate-500 border-t border-slate-200">
+                  Admin database access is required to view registered user accounts and school
+                  profiles.
+                </div>
+              ) : filteredUserRows.length === 0 ? (
+                <div className="py-10 text-center text-sm text-slate-500 border-t border-slate-200">
+                  {userRows.length === 0
+                    ? 'No users found yet.'
+                    : 'No users match your search.'}
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-md overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wide text-[11px]">
+                        <tr>
+                          <th className="py-2.5 px-3 font-semibold">User</th>
+                          <th className="py-2.5 px-3 font-semibold">School / Academy</th>
+                          <th className="py-2.5 px-3 font-semibold">Phone</th>
+                          <th className="py-2.5 px-3 font-semibold">Role</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">Joined</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {filteredUserRows.map(({ profile, branding }) => {
+                          const hasLogo = branding?.logoDataUrl && isValidLogoSrc(branding.logoDataUrl);
+                          return (
+                            <tr key={profile.uid} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="py-3 px-3 align-top">
+                                <p className="text-sm font-semibold text-slate-900">
+                                  {profile.displayName || 'Unnamed User'}
+                                </p>
+                                <p className="text-xs text-slate-500 break-all">
+                                  {profile.email || '—'}
+                                </p>
+                              </td>
+                              <td className="py-3 px-3 align-top">
+                                {branding?.schoolName ? (
+                                  <div className="flex items-start gap-2.5">
+                                    {hasLogo && (
+                                      <img
+                                        src={branding.logoDataUrl}
+                                        alt={branding.schoolName}
+                                        className="w-8 h-8 object-contain rounded border border-slate-200 bg-white shrink-0 p-0.5"
+                                      />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium text-slate-900">
+                                        {branding.schoolName}
+                                      </p>
+                                      {branding.address && (
+                                        <p className="text-xs text-slate-500 line-clamp-2">
+                                          {branding.address}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400 italic">Not added yet</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 align-top text-slate-700 whitespace-nowrap tabular-nums">
+                                {branding?.phone || '—'}
+                              </td>
+                              <td className="py-3 px-3 align-top whitespace-nowrap">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    profile.role === 'admin'
+                                      ? 'bg-emerald-50 text-[#14532D] border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                  }`}
+                                >
+                                  {profile.role === 'admin' ? 'Admin' : 'User'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 align-top text-right text-slate-600 whitespace-nowrap tabular-nums">
+                                {formatFirestoreDate(profile.createdAt)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
         )}
       </div>

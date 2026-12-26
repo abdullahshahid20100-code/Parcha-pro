@@ -134,6 +134,7 @@
         "language": { "type": "string", "enum": ["en", "ur", "bilingual"] },
         "includeAnswerKey": { "type": "boolean" },
         "questions": { "type": "array", "description": "Ordered snapshot of paper questions (max 150)" },
+        "attemptCounts": { "type": "object", "description": "Optional per-section attempt limit map (e.g., Any 5 of 6 short questions)" },
         "previousQuestionIds": { "type": "array", "description": "IDs excluded on regeneration (max 200)" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

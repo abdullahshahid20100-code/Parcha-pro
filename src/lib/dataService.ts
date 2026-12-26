@@ -25,6 +25,7 @@ import {
   type QuestionVisibility,
   type SavedPaper,
   type SchoolBranding,
+  type SectionAttemptCounts,
   type Subject,
   type UserProfile,
 } from '../types/index.ts';
@@ -84,13 +85,33 @@ export async function saveSchoolBranding(
 }
 
 // -----------------------------------------------------------------------------
-// Profiles (Admin read list)
+// Profiles & School Brandings (Admin read lists)
 // -----------------------------------------------------------------------------
 export async function listProfiles(): Promise<UserProfile[]> {
   const path = 'profiles';
   try {
     const snap = await getDocs(query(collection(db, path), limit(200)));
-    return snap.docs.map((d) => d.data() as UserProfile);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as UserProfile;
+        return { ...data, uid: data.uid || d.id };
+      })
+      .sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listAllSchoolBranding(): Promise<SchoolBranding[]> {
+  const path = 'schoolBranding';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(200)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as SchoolBranding;
+        return { ...data, uid: data.uid || d.id };
+      })
+      .sort((a, b) => tsMillis(b.updatedAt) - tsMillis(a.updatedAt));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -519,7 +540,21 @@ export interface SavedPaperInput {
   language: LanguageMode;
   includeAnswerKey: boolean;
   questions: PaperQuestionSnapshot[];
+  attemptCounts?: SectionAttemptCounts;
   previousQuestionIds?: string[];
+}
+
+function sanitizeAttemptCounts(input?: SectionAttemptCounts): SectionAttemptCounts {
+  const clean: SectionAttemptCounts = {};
+  if (!input) return clean;
+  const keys: QuestionType[] = ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'];
+  for (const k of keys) {
+    const val = Number(input[k]);
+    if (Number.isFinite(val) && val >= 1 && val <= 150) {
+      clean[k] = Math.floor(val);
+    }
+  }
+  return clean;
 }
 
 export async function listSavedPapers(ownerId: string): Promise<SavedPaper[]> {
@@ -566,6 +601,7 @@ export async function createSavedPaper(ownerId: string, input: SavedPaperInput):
       language: input.language,
       includeAnswerKey: Boolean(input.includeAnswerKey),
       questions: input.questions.slice(0, 150),
+      attemptCounts: sanitizeAttemptCounts(input.attemptCounts),
       previousQuestionIds: (input.previousQuestionIds || []).slice(0, 200),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -594,6 +630,7 @@ export async function updateSavedPaper(paperId: string, input: SavedPaperInput):
       language: input.language,
       includeAnswerKey: Boolean(input.includeAnswerKey),
       questions: input.questions.slice(0, 150),
+      attemptCounts: sanitizeAttemptCounts(input.attemptCounts),
       previousQuestionIds: (input.previousQuestionIds || []).slice(0, 200),
       updatedAt: serverTimestamp(),
     });

@@ -101,6 +101,26 @@
   padding: 2rem;
 }
 
+/* Subtle click-to-edit affordance on A4 preview (screen only) */
+.paper-editable {
+  cursor: text;
+  border-radius: 2px;
+  outline: 1px dashed transparent;
+  outline-offset: 2px;
+  transition: background-color 0.15s ease, outline-color 0.15s ease;
+}
+
+.paper-editable:hover {
+  background-color: rgba(20, 83, 45, 0.06);
+  outline-color: rgba(20, 83, 45, 0.35);
+}
+
+.paper-editable:focus {
+  background-color: rgba(20, 83, 45, 0.08);
+  outline: 1.5px solid #14532d;
+  outline-offset: 2px;
+}
+
 /* Clean Exact A4 Multi-Page Print Layout */
 @page {
   size: A4 portrait;
@@ -165,6 +185,13 @@
   .a4-page-box:last-child {
     break-after: auto;
     page-break-after: auto;
+  }
+
+  .paper-editable,
+  .paper-editable:hover,
+  .paper-editable:focus {
+    background: transparent !important;
+    outline: none !important;
   }
 
   .print-break-inside-avoid {
