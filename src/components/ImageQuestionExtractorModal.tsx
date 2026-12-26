@@ -141,7 +141,8 @@ export function ImageQuestionExtractorModal({
         body: JSON.stringify({ imageBase64, mimeType, typeHint, languageHint }),
       });
       const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json')
+      const isJson = contentType.includes('application/json');
+      const data = isJson
         ? ((await res.json()) as {
             questions?: Array<{
               type: QuestionType;
@@ -161,7 +162,17 @@ export function ImageQuestionExtractorModal({
         if (res.status === 413) {
           throw new Error('This photo is too large to upload. Try a smaller or cropped image.');
         }
+        if (!isJson && (res.status === 404 || res.status === 405)) {
+          throw new Error(
+            'Image scanner backend is not active on this live host yet. Deploy with the Netlify function included and set GEMINI_API_KEY in Environment variables.'
+          );
+        }
         throw new Error(data.error || 'Could not extract questions from this image.');
+      }
+      if (!isJson) {
+        throw new Error(
+          'Image scanner backend is not active on this live host yet. Deploy with the Netlify function included and set GEMINI_API_KEY in Environment variables.'
+        );
       }
       const list = data.questions || [];
       if (list.length === 0) {

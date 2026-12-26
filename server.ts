@@ -294,7 +294,11 @@ async function startServer() {
           },
         });
 
-        const rawJson = interaction.output_text?.trim() || '[]';
+        const rawJson = (interaction.output_text || '')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim() || '[]';
         const parsed = JSON.parse(rawJson);
         if (!Array.isArray(parsed)) {
           res.json({ questions: [] });
