@@ -1,13 +1,15 @@
-import { RefreshCw, Smartphone } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Smartphone } from 'lucide-react';
 import { useState } from 'react';
 import { Layout } from '../components/Layout.tsx';
+import { PaymentModal } from '../components/PaymentModal.tsx';
 import { PlansGrid } from '../components/PlansGrid.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
-import { JAZZCASH_NUMBER, PLANS } from '../lib/plans.ts';
+import { formatExpiryDate, JAZZCASH_NUMBER, PLANS, type PlanDefinition } from '../lib/plans.ts';
 
 export function PlansPage() {
-  const { user, plan, quota, schools, activeDevices, refreshUser } = useAuth();
+  const { user, plan, planStatus, quota, schools, activeDevices, refreshUser } = useAuth();
   const [refreshing, setRefreshing] = useState(false);
+  const [renewPlan, setRenewPlan] = useState<PlanDefinition | null>(null);
 
   const activePlan = PLANS[plan];
   const schoolLimitLabel =
@@ -41,6 +43,34 @@ export function PlansPage() {
       }
     >
       <div className="max-w-6xl space-y-6">
+        {planStatus.isExpired && (
+          <div className="bg-red-50 border border-red-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-red-800">
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-red-600" />
+              <div>
+                <p className="font-semibold text-red-900">
+                  Your {PLANS[planStatus.rawPlan].name} has expired
+                </p>
+                <p className="mt-0.5">
+                  Your 1-month plan expired on{' '}
+                  <strong>
+                    {planStatus.expiresAtMs ? formatExpiryDate(planStatus.expiresAtMs) : '—'}
+                  </strong>{' '}
+                  and was automatically downgraded to Free. Renew via JazzCash ({JAZZCASH_NUMBER})
+                  to restore your limits and remove ParchaPro branding.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRenewPlan(PLANS[planStatus.rawPlan])}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md transition-colors whitespace-nowrap"
+            >
+              Renew {PLANS[planStatus.rawPlan].name}
+            </button>
+          </div>
+        )}
+
         {/* Current Status Strip */}
         <div className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
@@ -51,6 +81,11 @@ export function PlansPage() {
               {activePlan.name} ({activePlan.priceLabel}
               {plan === 'free' ? '' : ' / mo'})
             </p>
+            {plan !== 'free' && planStatus.expiresAtMs && (
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Expires {formatExpiryDate(planStatus.expiresAtMs)} ({planStatus.daysLeft}d left)
+              </p>
+            )}
           </div>
           <div>
             <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
@@ -85,19 +120,25 @@ export function PlansPage() {
             <Smartphone className="w-4 h-4" />
           </div>
           <div className="space-y-1.5">
-            <p className="font-semibold text-slate-900">How to upgrade your plan via JazzCash?</p>
+            <p className="font-semibold text-slate-900">How to upgrade or renew via JazzCash?</p>
             <p>
-              Click <strong>Basic Plan (Rs 300/month)</strong> or{' '}
-              <strong>Premium Plan (Rs 1,500/month)</strong> above to view payment details. Send
-              your payment to JazzCash number <strong className="text-slate-900">{JAZZCASH_NUMBER}</strong>{' '}
-              and send the payment screenshot on WhatsApp to{' '}
-              <strong className="text-slate-900">{JAZZCASH_NUMBER}</strong> along with your
-              registered email (<strong className="text-slate-900">{user?.email}</strong>). Once
-              activated, click <strong>Refresh Plan</strong> above.
+              Every paid plan is valid for <strong>30 days (1 month)</strong> and automatically
+              deactivates after 1 month unless renewed. Click{' '}
+              <strong>Basic Plan (Rs 300/month)</strong> or{' '}
+              <strong>Premium Plan (Rs 1,500/month)</strong> above, send your payment to JazzCash{' '}
+              <strong className="text-slate-900">{JAZZCASH_NUMBER}</strong>, and send the
+              screenshot on WhatsApp to <strong className="text-slate-900">{JAZZCASH_NUMBER}</strong>{' '}
+              with your registered email (<strong className="text-slate-900">{user?.email}</strong>).
             </p>
           </div>
         </div>
       </div>
+
+      <PaymentModal
+        plan={renewPlan}
+        userEmail={user?.email}
+        onClose={() => setRenewPlan(null)}
+      />
     </Layout>
   );
 }

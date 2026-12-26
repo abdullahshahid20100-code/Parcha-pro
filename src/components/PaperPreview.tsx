@@ -684,7 +684,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
         {/* Top Centered Academy Title & Address */}
         <div className="text-center mb-2.5">
           <h2 className="text-[26px] font-bold tracking-tight text-black leading-[1.15]">
-            {branding?.schoolName || 'School / Academy Name'}
+            {branding?.schoolName?.trim() || 'The Abdullah School System'}
           </h2>
           {(branding?.address || branding?.phone || branding?.tagline) && (
             <p className="text-[11px] font-semibold text-black mt-0.5">
@@ -701,7 +701,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             {hasLogo ? (
               <img
                 src={branding!.logoDataUrl}
-                alt={branding?.schoolName || 'School Logo'}
+                alt={branding?.schoolName?.trim() || 'The Abdullah School System'}
                 className="w-[82px] h-[82px] object-contain"
               />
             ) : (
@@ -1003,11 +1003,9 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
 
   const renderAnswerHeader = () => (
     <div className="border-b-2 border-black pb-3 mb-3 text-center">
-      {branding?.schoolName && (
-        <p className="text-[13px] font-bold uppercase tracking-wide text-black">
-          {branding.schoolName}
-        </p>
-      )}
+      <p className="text-[13px] font-bold uppercase tracking-wide text-black">
+        {branding?.schoolName?.trim() || 'The Abdullah School System'}
+      </p>
       <h3 className="text-[17px] font-bold uppercase tracking-wide text-black mt-0.5">
         Answer Key — {title || 'Examination Paper'}
       </h3>
@@ -1108,7 +1106,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           ) : (
             <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
               <span className="truncate">
-                {branding?.schoolName ? `${branding.schoolName} — ` : ''}
+                {branding?.schoolName?.trim() || 'The Abdullah School System'} —{' '}
                 {title || 'Examination Paper'} (Code: {paperCode})
               </span>
               <span className="whitespace-nowrap ml-3">

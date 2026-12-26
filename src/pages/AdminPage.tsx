@@ -48,7 +48,13 @@ import {
 } from '../lib/dataService.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
-import { evaluatePaperQuota, getTimestampMillis, PLANS, resolveUserPlan } from '../lib/plans.ts';
+import {
+  evaluatePaperQuota,
+  getPlanStatus,
+  getTimestampMillis,
+  PLANS,
+  resolveUserPlan,
+} from '../lib/plans.ts';
 import {
   QUESTION_TYPE_LABELS,
   type AcademicClass,
@@ -239,16 +245,27 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     }
   };
 
-  const handleChangeUserPlan = async (targetProfile: UserProfile, nextPlan: UserPlan) => {
+  const handleChangeUserPlan = async (
+    targetProfile: UserProfile,
+    nextPlan: UserPlan,
+    options?: { baseExpiresAtMs?: number | null; isRenew?: boolean }
+  ) => {
     if (!isAdmin || targetProfile.role === 'admin') return;
     setUpdatingPlanUid(targetProfile.uid);
     setNotice(null);
     try {
-      await setUserPlan(targetProfile.uid, nextPlan);
+      const result = await setUserPlan(targetProfile.uid, nextPlan, {
+        baseExpiresAtMs: options?.baseExpiresAtMs,
+      });
       setProfiles((prev) =>
         prev.map((p) =>
           p.uid === targetProfile.uid
-            ? { ...p, plan: nextPlan, isPro: nextPlan !== 'free' }
+            ? {
+                ...p,
+                plan: nextPlan,
+                isPro: nextPlan !== 'free',
+                planExpiresAt: result.planExpiresAt,
+              }
             : p
         )
       );
@@ -260,7 +277,11 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
           : 'Free';
       setNotice({
         tone: 'success',
-        text: `${targetProfile.displayName || targetProfile.email} moved to ${label}.`,
+        text: options?.isRenew
+          ? `Renewed ${label} for +30 days for ${targetProfile.displayName || targetProfile.email}.`
+          : nextPlan === 'free'
+          ? `${targetProfile.displayName || targetProfile.email} moved to Free.`
+          : `${targetProfile.displayName || targetProfile.email} activated on ${label} for 30 days.`,
       });
     } catch (err) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
@@ -1594,7 +1615,8 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                           const hasLogo = branding?.logoDataUrl && isValidLogoSrc(branding.logoDataUrl);
                           const hasProfileDoc = profiles.some((p) => p.uid === profile.uid);
                           const isRowAdmin = profile.role === 'admin';
-                          const rowPlan = resolveUserPlan(profile, isRowAdmin);
+                          const rowPlanStatus = getPlanStatus(profile, isRowAdmin);
+                          const rowPlan = rowPlanStatus.effectivePlan;
                           const isUpdating = updatingPlanUid === profile.uid;
                           const rowUsage = usageByUid.get(profile.uid) || null;
                           const rowQuota = evaluatePaperQuota(
@@ -1689,49 +1711,75 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                                 ) : !hasProfileDoc ? (
                                   <span className="text-[11px] text-slate-400 italic">—</span>
                                 ) : (
-                                  <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 bg-slate-100">
-                                    {(
-                                      [
-                                        { id: 'free', label: 'Free' },
-                                        { id: 'basic', label: 'Basic' },
-                                        { id: 'premium', label: 'Premium' },
-                                      ] as const
-                                    ).map((opt) => {
-                                      const active = rowPlan === opt.id;
-                                      return (
+                                  <div className="inline-flex flex-col items-center gap-1">
+                                    <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 bg-slate-100">
+                                      {(
+                                        [
+                                          { id: 'free', label: 'Free' },
+                                          { id: 'basic', label: 'Basic' },
+                                          { id: 'premium', label: 'Premium' },
+                                        ] as const
+                                      ).map((opt) => {
+                                        const active = rowPlan === opt.id;
+                                        return (
+                                          <button
+                                            key={opt.id}
+                                            type="button"
+                                            disabled={isUpdating}
+                                            onClick={() => {
+                                              if (active) return;
+                                              void handleChangeUserPlan(profile, opt.id);
+                                            }}
+                                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer disabled:opacity-60 ${
+                                              active
+                                                ? opt.id === 'premium'
+                                                  ? 'bg-slate-900 text-white shadow-sm'
+                                                  : opt.id === 'basic'
+                                                  ? 'bg-[#14532D] text-white shadow-sm'
+                                                  : 'bg-white text-slate-900 shadow-sm'
+                                                : 'text-slate-600 hover:text-slate-900'
+                                            }`}
+                                            title={
+                                              opt.id === 'premium'
+                                                ? 'Premium (Rs 1,500/mo — All Unlimited, 30 days)'
+                                                : opt.id === 'basic'
+                                                ? 'Basic (Rs 300/mo — 60/month, 3 devices, 3 schools, 30 days)'
+                                                : 'Free (5 papers / 30 days, 1 school, 1 device)'
+                                            }
+                                          >
+                                            {active && !isUpdating && <Check className="w-3 h-3" />}
+                                            {active && isUpdating && (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            )}
+                                            <span>{opt.label}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    {rowPlanStatus.isExpired ? (
+                                      <span className="text-[10px] font-semibold text-red-700">
+                                        {PLANS[rowPlanStatus.rawPlan].name.replace(' Plan', '')}{' '}
+                                        {rowPlanStatus.label}
+                                      </span>
+                                    ) : rowPlan !== 'free' && rowPlanStatus.expiresAtMs ? (
+                                      <div className="flex items-center gap-1.5 text-[10px] text-slate-500 tabular-nums">
+                                        <span>{rowPlanStatus.label}</span>
                                         <button
-                                          key={opt.id}
                                           type="button"
                                           disabled={isUpdating}
-                                          onClick={() => {
-                                            if (active) return;
-                                            void handleChangeUserPlan(profile, opt.id);
-                                          }}
-                                          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer disabled:opacity-60 ${
-                                            active
-                                              ? opt.id === 'premium'
-                                                ? 'bg-slate-900 text-white shadow-sm'
-                                                : opt.id === 'basic'
-                                                ? 'bg-[#14532D] text-white shadow-sm'
-                                                : 'bg-white text-slate-900 shadow-sm'
-                                              : 'text-slate-600 hover:text-slate-900'
-                                          }`}
-                                          title={
-                                            opt.id === 'premium'
-                                              ? 'Premium (Rs 1,500/mo — All Unlimited)'
-                                              : opt.id === 'basic'
-                                              ? 'Basic (Rs 300/mo — 60/month, 3 devices, 3 schools)'
-                                              : 'Free (5 papers / 30 days, 1 school, 1 device)'
+                                          onClick={() =>
+                                            void handleChangeUserPlan(profile, rowPlan, {
+                                              baseExpiresAtMs: rowPlanStatus.expiresAtMs,
+                                              isRenew: true,
+                                            })
                                           }
+                                          className="font-semibold text-[#14532D] hover:underline disabled:opacity-50"
+                                          title="Add 30 more days to this user's active plan"
                                         >
-                                          {active && !isUpdating && <Check className="w-3 h-3" />}
-                                          {active && isUpdating && (
-                                            <Loader2 className="w-3 h-3 animate-spin" />
-                                          )}
-                                          <span>{opt.label}</span>
+                                          +30d
                                         </button>
-                                      );
-                                    })}
+                                      </div>
+                                    ) : null}
                                   </div>
                                 )}
                               </td>

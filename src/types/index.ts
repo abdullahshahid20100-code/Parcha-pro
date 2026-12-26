@@ -20,6 +20,7 @@ export interface UserProfile {
   plan?: UserPlan;
   isPro?: boolean;
   planUpdatedAt?: Timestamp;
+  planExpiresAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

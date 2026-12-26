@@ -73,7 +73,7 @@ service cloud.firestore {
 
     function isValidProfile(data, docId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'isPro', 'plan', 'planUpdatedAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'isPro', 'plan', 'planUpdatedAt', 'planExpiresAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.uid == docId &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
@@ -82,6 +82,7 @@ service cloud.firestore {
         (!('isPro' in data) || data.isPro is bool) &&
         (!('plan' in data) || data.plan in ['free', 'basic', 'premium']) &&
         (!('planUpdatedAt' in data) || data.planUpdatedAt is timestamp) &&
+        (!('planExpiresAt' in data) || data.planExpiresAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -264,7 +265,7 @@ service cloud.firestore {
           (isOwnerId(userId) && incoming().role == existing().role &&
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])) ||
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isPro', 'plan', 'planUpdatedAt', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isPro', 'plan', 'planUpdatedAt', 'planExpiresAt', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
     }

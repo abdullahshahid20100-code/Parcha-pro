@@ -74,6 +74,7 @@ export function DashboardPage() {
     setActiveSchoolKey,
     isAdmin,
     plan,
+    planStatus,
     isPro,
     quota,
     recordPaperGeneration,
@@ -1089,12 +1090,22 @@ export function DashboardPage() {
                     : 'Free (30-Day Trial)'}
                 </span>
               </span>
+              {plan !== 'free' && planStatus.daysLeft !== null && (
+                <span className="text-slate-500 tabular-nums">
+                  ({planStatus.daysLeft}d left)
+                </span>
+              )}
+              {planStatus.isExpired && (
+                <span className="text-red-700 font-semibold">
+                  Previous plan expired — downgraded to Free
+                </span>
+              )}
               <span className={quota.allowed ? 'text-slate-600 tabular-nums' : 'text-red-700 font-semibold tabular-nums'}>
                 Papers: {quota.usedLabel}
               </span>
               {!isPro && (
                 <Link to="/plans" className="text-[#14532D] font-semibold underline">
-                  Upgrade Plan
+                  {planStatus.isExpired ? 'Renew Plan' : 'Upgrade Plan'}
                 </Link>
               )}
             </div>

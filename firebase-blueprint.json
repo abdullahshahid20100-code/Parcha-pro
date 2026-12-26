@@ -24,6 +24,7 @@
         "plan": { "type": "string", "enum": ["free", "basic", "premium"], "description": "Subscription tier managed by admins." },
         "isPro": { "type": "boolean", "description": "True when user is on Basic or Premium plan." },
         "planUpdatedAt": { "type": "string", "format": "date-time" },
+        "planExpiresAt": { "type": "string", "format": "date-time", "description": "Timestamp when the active paid plan automatically expires and reverts to Free." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

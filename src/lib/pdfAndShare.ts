@@ -107,9 +107,8 @@ export interface AnswerKeyShareMeta {
 
 export function formatAnswerKeyWhatsAppText(meta: AnswerKeyShareMeta): string {
   const lines: string[] = [];
-  if (meta.branding?.schoolName) {
-    lines.push(`*${meta.branding.schoolName.toUpperCase()}*`);
-  }
+  const displaySchoolName = meta.branding?.schoolName?.trim() || 'The Abdullah School System';
+  lines.push(`*${displaySchoolName.toUpperCase()}*`);
   lines.push(`*Answer Key — ${meta.title || 'Examination Paper'}*`);
   const subParts = [
     meta.className ? `Class: ${meta.className}` : '',

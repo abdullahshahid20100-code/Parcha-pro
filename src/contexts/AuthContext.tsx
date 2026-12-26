@@ -33,10 +33,12 @@ import { detectDeviceLabel, getOrCreateDeviceId } from '../lib/deviceId.ts';
 import { auth, db } from '../lib/firebase.ts';
 import {
   evaluatePaperQuota,
+  getPlanStatus,
   getTimestampMillis,
   PLANS,
   resolveUserPlan,
   type PaperQuotaStatus,
+  type PlanExpiryStatus,
 } from '../lib/plans.ts';
 
 interface AuthContextValue {
@@ -49,6 +51,7 @@ interface AuthContextValue {
   authReady: boolean;
   isAdmin: boolean;
   plan: UserPlan;
+  planStatus: PlanExpiryStatus;
   isPro: boolean;
   usage: UserUsage | null;
   quota: PaperQuotaStatus;
@@ -158,9 +161,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const currentDeviceId = useMemo(() => getOrCreateDeviceId(), []);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [expiryTick, setExpiryTick] = useState(0);
 
-  const plan = useMemo(() => resolveUserPlan(profile, isAdmin), [profile, isAdmin]);
+  const planStatus = useMemo(() => {
+    void expiryTick;
+    return getPlanStatus(profile, isAdmin);
+  }, [profile, isAdmin, expiryTick]);
+  const plan = planStatus.effectivePlan;
   const isPro = plan !== 'free';
+
+  useEffect(() => {
+    if (planStatus.isExpired || planStatus.expiresAtMs === null) return;
+    const msLeft = planStatus.expiresAtMs - Date.now();
+    if (msLeft <= 0) {
+      setExpiryTick((t) => t + 1);
+      return;
+    }
+    // Schedule auto-deactivation if expiry is within the next 24 hours
+    if (msLeft <= 24 * 60 * 60 * 1000) {
+      const timer = window.setTimeout(() => {
+        setExpiryTick((t) => t + 1);
+      }, msLeft + 500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [planStatus.isExpired, planStatus.expiresAtMs]);
 
   const schools = useMemo(() => {
     const list: SchoolBranding[] = [];
@@ -392,6 +416,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         isAdmin,
         plan,
+        planStatus,
         isPro,
         usage,
         quota,

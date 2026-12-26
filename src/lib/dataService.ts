@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -9,11 +10,13 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
   type QueryConstraint,
 } from 'firebase/firestore';
+import { PLAN_DURATION_MS } from './plans.ts';
 import {
   type AcademicClass,
   type Chapter,
@@ -204,15 +207,38 @@ export async function setUserProStatus(uid: string, isPro: boolean): Promise<voi
   await setUserPlan(uid, isPro ? 'basic' : 'free');
 }
 
-export async function setUserPlan(uid: string, plan: 'free' | 'basic' | 'premium'): Promise<void> {
+export async function setUserPlan(
+  uid: string,
+  plan: 'free' | 'basic' | 'premium',
+  options?: { baseExpiresAtMs?: number | null }
+): Promise<{ planExpiresAt?: Timestamp }> {
   const path = `profiles/${uid}`;
   try {
+    if (plan === 'free') {
+      await updateDoc(doc(db, 'profiles', uid), {
+        plan: 'free',
+        isPro: false,
+        planUpdatedAt: serverTimestamp(),
+        planExpiresAt: deleteField(),
+        updatedAt: serverTimestamp(),
+      });
+      return {};
+    }
+
+    const baseMs =
+      options?.baseExpiresAtMs && options.baseExpiresAtMs > Date.now()
+        ? options.baseExpiresAtMs
+        : Date.now();
+    const expiresTs = Timestamp.fromMillis(baseMs + PLAN_DURATION_MS);
+
     await updateDoc(doc(db, 'profiles', uid), {
       plan,
-      isPro: plan !== 'free',
+      isPro: true,
       planUpdatedAt: serverTimestamp(),
+      planExpiresAt: expiresTs,
       updatedAt: serverTimestamp(),
     });
+    return { planExpiresAt: expiresTs };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

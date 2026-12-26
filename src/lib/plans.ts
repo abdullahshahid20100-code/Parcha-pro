@@ -21,6 +21,8 @@ export interface PlanDefinition {
 export const FREE_TRIAL_DAYS = 30;
 export const FREE_MAX_PAPERS = 5;
 export const BASIC_MONTHLY_PAPERS = 60;
+export const PLAN_DURATION_DAYS = 30;
+export const PLAN_DURATION_MS = PLAN_DURATION_DAYS * 24 * 60 * 60 * 1000;
 
 export const FREE_MAX_DEVICES = 1;
 export const BASIC_MAX_DEVICES = 3;
@@ -116,15 +118,110 @@ export function currentMonthKey(): string {
   return new Date().toISOString().slice(0, 7);
 }
 
+export interface PlanExpiryStatus {
+  effectivePlan: UserPlan;
+  rawPlan: UserPlan;
+  isExpired: boolean;
+  expiresAtMs: number | null;
+  daysLeft: number | null;
+  label: string;
+}
+
+export function formatExpiryDate(ms: number): string {
+  return new Date(ms).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function getPlanStatus(
+  profile: Pick<UserProfile, 'plan' | 'isPro' | 'role' | 'planUpdatedAt' | 'planExpiresAt'> | null | undefined,
+  isAdmin: boolean,
+  nowMs: number = Date.now()
+): PlanExpiryStatus {
+  if (isAdmin || profile?.role === 'admin') {
+    return {
+      effectivePlan: 'premium',
+      rawPlan: 'premium',
+      isExpired: false,
+      expiresAtMs: null,
+      daysLeft: null,
+      label: 'Admin (Unlimited)',
+    };
+  }
+
+  const rawPlan: UserPlan =
+    profile?.plan === 'premium'
+      ? 'premium'
+      : profile?.plan === 'basic'
+      ? 'basic'
+      : profile?.isPro
+      ? 'basic'
+      : 'free';
+
+  if (rawPlan === 'free') {
+    return {
+      effectivePlan: 'free',
+      rawPlan: 'free',
+      isExpired: false,
+      expiresAtMs: null,
+      daysLeft: null,
+      label: 'Free (30-Day Trial)',
+    };
+  }
+
+  const explicitExpiryMs = getTimestampMillis(profile?.planExpiresAt);
+  const activatedAtMs = getTimestampMillis(profile?.planUpdatedAt);
+  const expiresAtMs =
+    explicitExpiryMs !== null
+      ? explicitExpiryMs
+      : activatedAtMs !== null
+      ? activatedAtMs + PLAN_DURATION_MS
+      : null;
+
+  if (expiresAtMs === null) {
+    return {
+      effectivePlan: rawPlan,
+      rawPlan,
+      isExpired: false,
+      expiresAtMs: null,
+      daysLeft: null,
+      label: 'Active',
+    };
+  }
+
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) {
+    const expiredDays = Math.floor(Math.abs(remainingMs) / (24 * 60 * 60 * 1000));
+    const dateStr = formatExpiryDate(expiresAtMs);
+    return {
+      effectivePlan: 'free',
+      rawPlan,
+      isExpired: true,
+      expiresAtMs,
+      daysLeft: 0,
+      label: expiredDays === 0 ? `Expired today (${dateStr})` : `Expired ${expiredDays}d ago (${dateStr})`,
+    };
+  }
+
+  const daysLeft = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+  return {
+    effectivePlan: rawPlan,
+    rawPlan,
+    isExpired: false,
+    expiresAtMs,
+    daysLeft,
+    label: `${daysLeft}d left · ${formatExpiryDate(expiresAtMs)}`,
+  };
+}
+
 export function resolveUserPlan(
-  profile: Pick<UserProfile, 'plan' | 'isPro' | 'role'> | null | undefined,
-  isAdmin: boolean
+  profile: Pick<UserProfile, 'plan' | 'isPro' | 'role' | 'planUpdatedAt' | 'planExpiresAt'> | null | undefined,
+  isAdmin: boolean,
+  nowMs: number = Date.now()
 ): UserPlan {
-  if (isAdmin || profile?.role === 'admin') return 'premium';
-  if (profile?.plan === 'premium') return 'premium';
-  if (profile?.plan === 'basic') return 'basic';
-  if (profile?.isPro) return 'basic';
-  return 'free';
+  return getPlanStatus(profile, isAdmin, nowMs).effectivePlan;
 }
 
 export interface PaperQuotaStatus {
