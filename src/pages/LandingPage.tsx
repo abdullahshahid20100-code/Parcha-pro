@@ -119,11 +119,18 @@ export function LandingPage() {
           <div className="lg:col-span-6">
             <div className="bg-white border border-slate-200 rounded-md p-6 sm:p-8 shadow-sm font-paper-en text-black">
               <div className="border-b-2 border-black pb-3 text-center">
-                <p className="text-lg font-bold tracking-tight uppercase">
-                  Al-Noor Public School
-                </p>
+                <div className="flex items-center justify-center gap-2.5 mb-1.5">
+                  <img
+                    src="/default_school_logo.png"
+                    alt="The Abdullah School System"
+                    className="w-10 h-10 object-contain"
+                  />
+                  <p className="text-lg font-bold tracking-tight uppercase">
+                    The Abdullah School System
+                  </p>
+                </div>
                 <p className="text-[11px] text-neutral-700 mt-0.5">
-                  Main Boulevard, Lahore · Tel: 042-35710000
+                  Excellence in Education · Examination Department
                 </p>
                 <p className="text-xs font-bold uppercase tracking-wide mt-2 pt-2 border-t border-black">
                   First Term Examination — Layout Specimen

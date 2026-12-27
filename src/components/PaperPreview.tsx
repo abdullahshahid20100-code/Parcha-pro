@@ -642,7 +642,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     [className, subjectName, title, exportPaperSheets, exportAnswerSheets, getAnswerKeyText]
   );
 
-  // Subtle background watermark: user's uploaded school logo (when present) + ParchaPro app name watermark (Free plan only)
+  // Subtle background watermark: user's uploaded school logo (when present) or default school emblem + ParchaPro app name watermark (Free plan only)
   const renderWatermark = () => {
     if (hideAppBranding && !hasLogo) return null;
     return (
@@ -664,9 +664,18 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             )}
           </>
         ) : (
-          <span className="font-display text-[70px] font-bold uppercase tracking-[0.2em] text-black opacity-[0.16] -rotate-[28deg] whitespace-nowrap">
-            ParchaPro
-          </span>
+          <>
+            <img
+              src="/default_school_logo.png"
+              alt=""
+              className="w-[340px] h-[340px] max-w-[58%] max-h-[38%] object-contain opacity-[0.10]"
+            />
+            {!hideAppBranding && (
+              <span className="font-display text-[50px] font-bold uppercase tracking-[0.2em] text-black opacity-[0.14] -rotate-[22deg] whitespace-nowrap">
+                ParchaPro
+              </span>
+            )}
+          </>
         )}
       </div>
     );
@@ -686,11 +695,15 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           <h2 className="text-[26px] font-bold tracking-tight text-black leading-[1.15]">
             {branding?.schoolName?.trim() || 'The Abdullah School System'}
           </h2>
-          {(branding?.address || branding?.phone || branding?.tagline) && (
+          {branding?.address || branding?.phone || branding?.tagline ? (
             <p className="text-[11px] font-semibold text-black mt-0.5">
               {branding?.address || branding?.tagline || ''}
               {(branding?.address || branding?.tagline) && branding?.phone ? '  ·  ' : ''}
               {branding?.phone ? `Tel: ${branding.phone}` : ''}
+            </p>
+          ) : (
+            <p className="text-[11px] font-semibold text-black mt-0.5">
+              Excellence in Education · Examination Department
             </p>
           )}
         </div>
@@ -698,17 +711,11 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
         {/* Logo Left + Structured Notched-Label Box Grid Right */}
         <div className="flex items-stretch gap-3">
           <div className="w-[86px] shrink-0 flex items-center justify-center">
-            {hasLogo ? (
-              <img
-                src={branding!.logoDataUrl}
-                alt={branding?.schoolName?.trim() || 'The Abdullah School System'}
-                className="w-[82px] h-[82px] object-contain"
-              />
-            ) : (
-              <div className="w-[78px] h-[78px] border border-dashed border-slate-300 flex items-center justify-center text-[10px] text-slate-400 uppercase tracking-wider text-center print:hidden">
-                Logo
-              </div>
-            )}
+            <img
+              src={hasLogo ? branding!.logoDataUrl : '/default_school_logo.png'}
+              alt={branding?.schoolName?.trim() || 'The Abdullah School System'}
+              className="w-[82px] h-[82px] object-contain"
+            />
           </div>
 
           <div className="flex-1 min-w-0 space-y-2.5 pt-1">
@@ -1003,9 +1010,16 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
 
   const renderAnswerHeader = () => (
     <div className="border-b-2 border-black pb-3 mb-3 text-center">
-      <p className="text-[13px] font-bold uppercase tracking-wide text-black">
-        {branding?.schoolName?.trim() || 'The Abdullah School System'}
-      </p>
+      <div className="flex items-center justify-center gap-2 mb-1">
+        <img
+          src={hasLogo ? branding!.logoDataUrl : '/default_school_logo.png'}
+          alt={branding?.schoolName?.trim() || 'The Abdullah School System'}
+          className="w-6 h-6 object-contain"
+        />
+        <p className="text-[13px] font-bold uppercase tracking-wide text-black">
+          {branding?.schoolName?.trim() || 'The Abdullah School System'}
+        </p>
+      </div>
       <h3 className="text-[17px] font-bold uppercase tracking-wide text-black mt-0.5">
         Answer Key — {title || 'Examination Paper'}
       </h3>
@@ -1105,9 +1119,16 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             renderPaperHeader(allowEdit)
           ) : (
             <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
-              <span className="truncate">
-                {branding?.schoolName?.trim() || 'The Abdullah School System'} —{' '}
-                {title || 'Examination Paper'} (Code: {paperCode})
+              <span className="truncate flex items-center gap-1.5">
+                <img
+                  src={hasLogo ? branding!.logoDataUrl : '/default_school_logo.png'}
+                  alt=""
+                  className="w-4 h-4 object-contain shrink-0"
+                />
+                <span className="truncate">
+                  {branding?.schoolName?.trim() || 'The Abdullah School System'} —{' '}
+                  {title || 'Examination Paper'} (Code: {paperCode})
+                </span>
               </span>
               <span className="whitespace-nowrap ml-3">
                 {className} · {subjectName}

@@ -470,14 +470,16 @@ export function BrandingPage() {
                   {isValidLogoSrc(logoDataUrl) ? (
                     <img src={logoDataUrl} alt="Logo" className="w-12 h-12 object-contain" />
                   ) : (
-                    <div className="w-12 h-12 border border-slate-300 flex items-center justify-center text-[9px] text-slate-400 uppercase">
-                      Logo
-                    </div>
+                    <img
+                      src="/default_school_logo.png"
+                      alt="The Abdullah School System"
+                      className="w-12 h-12 object-contain"
+                    />
                   )}
                 </div>
                 <div className="flex-1 text-center min-w-0">
                   <p className="text-sm font-bold uppercase tracking-tight truncate">
-                    {schoolName || 'Your School Name'}
+                    {schoolName || 'The Abdullah School System'}
                   </p>
                   {tagline && (
                     <p className="text-[11px] italic text-neutral-700 truncate">{tagline}</p>

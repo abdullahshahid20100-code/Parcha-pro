@@ -1,4 +1,4 @@
-const LOGO_SRC = '/src/assets/images/parchapro_logo_1798281429436.jpg';
+const LOGO_SRC = '/src/assets/images/parchapro_icon.png';
 
 interface BrandLogoProps {
   size?: 'sm' | 'md';
@@ -13,7 +13,7 @@ export function BrandLogo({ size = 'md', showSubtitle = false }: BrandLogoProps)
       <img
         src={LOGO_SRC}
         alt="ParchaPro logo"
-        className={`${imgClass} object-cover shrink-0 bg-[#14532D]`}
+        className={`${imgClass} object-cover shrink-0 shadow-xs`}
       />
       <span className="flex flex-col leading-none text-left">
         <span
