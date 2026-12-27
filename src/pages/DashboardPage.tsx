@@ -1497,134 +1497,157 @@ export function DashboardPage() {
 
                 {/* Auto Generate Bar */}
                 <div className="pt-4 border-t border-slate-200 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-slate-700">
-                      Set <strong>Qty</strong> (or enter section <strong>Marks</strong> directly) — no marks limit:
-                    </span>
-                    <div className="flex flex-wrap items-center gap-3">
-                      {pinnedQuestionIds.length > 0 && (
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
-                          <input
-                            type="checkbox"
-                            checked={keepManualSelections}
-                            onChange={(e) => setKeepManualSelections(e.target.checked)}
-                            className="accent-[#14532D]"
-                          />
-                          <span>Keep my {pinnedQuestionIds.length} added/checked item(s)</span>
-                        </label>
-                      )}
-                      {selectedClassId && selectedSubjectId && (
+                  {!selectedClassId || !selectedSubjectId ? (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-3.5">
+                      <p className="text-xs text-slate-600">
+                        Select a <strong className="text-slate-800">Class</strong> and{' '}
+                        <strong className="text-slate-800">Subject</strong> above to show matching
+                        question types for that subject.
+                      </p>
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#14532D] rounded-md opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                        <span>Auto Generate Paper</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-700">
+                          Question Types for{' '}
+                          <strong className="text-[#14532D]">{selectedSubjectName}</strong> — set{' '}
+                          <strong>Qty</strong> or section <strong>Marks</strong>:
+                        </span>
+                        <div className="flex flex-wrap items-center gap-3">
+                          {pinnedQuestionIds.length > 0 && (
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={keepManualSelections}
+                                onChange={(e) => setKeepManualSelections(e.target.checked)}
+                                className="accent-[#14532D]"
+                              />
+                              <span>Keep my {pinnedQuestionIds.length} added/checked item(s)</span>
+                            </label>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleMatchTargetMarks}
+                            className="text-xs font-semibold text-[#14532D] hover:underline whitespace-nowrap"
+                          >
+                            Fill Qty for {targetTotalMarks || 50} Marks
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3 flex-1">
+                          {activeSubjectTypes.map((typeMeta) => {
+                            const typeKey = typeMeta.key;
+                            const poolForType = questionPool.filter((q) => q.type === typeKey);
+                            const perMark = Math.max(
+                              0.5,
+                              Number(poolForType[0]?.marks) || typeMeta.defaultMarks || 1
+                            );
+                            return (
+                              <div key={typeKey} className="space-y-1">
+                                <label
+                                  className="block text-[11px] font-medium text-slate-700 truncate"
+                                  title={typeMeta.label}
+                                >
+                                  {typeMeta.short}{' '}
+                                  <span className="text-slate-400 tabular-nums">
+                                    ({poolCountsByType[typeKey] || 0})
+                                  </span>
+                                </label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <div>
+                                    <span className="block text-[9.5px] text-slate-400 leading-none mb-0.5">
+                                      Qty
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={counts[typeKey] ?? 0}
+                                      onChange={(e) =>
+                                        setCounts((prev) => ({
+                                          ...prev,
+                                          [typeKey]: Math.max(
+                                            0,
+                                            Math.floor(Number(e.target.value) || 0)
+                                          ),
+                                        }))
+                                      }
+                                      placeholder="Qty"
+                                      title="How many questions to pick (no limit)"
+                                      aria-label={`${typeMeta.short} question count`}
+                                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                                    />
+                                  </div>
+                                  <div>
+                                    <span className="block text-[9.5px] text-slate-400 leading-none mb-0.5">
+                                      Marks
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={0.5}
+                                      value={sectionTargetMarks[typeKey] ?? ''}
+                                      onChange={(e) => {
+                                        const rawVal = e.target.value;
+                                        setSectionTargetMarks((prev) => ({
+                                          ...prev,
+                                          [typeKey]: rawVal,
+                                        }));
+                                        const num = Number(rawVal);
+                                        if (Number.isFinite(num) && num > 0) {
+                                          const neededQty = Math.max(1, Math.ceil(num / perMark));
+                                          setCounts((prev) => {
+                                            const cur = prev[typeKey] ?? 0;
+                                            if (cur === 0 || cur * perMark < num) {
+                                              return { ...prev, [typeKey]: neededQty };
+                                            }
+                                            return prev;
+                                          });
+                                        }
+                                      }}
+                                      placeholder="Marks"
+                                      title="Enter section marks (auto-adjusts Qty or Any X choice)"
+                                      aria-label={`${typeMeta.short} target marks`}
+                                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#14532D]"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
                         <button
                           type="button"
-                          onClick={handleMatchTargetMarks}
-                          className="text-xs font-semibold text-[#14532D] hover:underline whitespace-nowrap"
+                          disabled={loadingQuestions || generatingPaper}
+                          onClick={() => void handleAutoGenerate()}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                         >
-                          Fill Qty for {targetTotalMarks || 50} Marks
+                          {generatingPaper ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Shuffle className="w-4 h-4" />
+                          )}
+                          <span>
+                            {generatingPaper
+                              ? 'Generating...'
+                              : previousGeneratedIds.length > 0
+                              ? 'Regenerate Fresh Paper'
+                              : 'Auto Generate Paper'}
+                          </span>
                         </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3 flex-1">
-                      {activeSubjectTypes.map((typeMeta) => {
-                        const typeKey = typeMeta.key;
-                        const poolForType = questionPool.filter((q) => q.type === typeKey);
-                        const perMark = Math.max(
-                          0.5,
-                          Number(poolForType[0]?.marks) || typeMeta.defaultMarks || 1
-                        );
-                        return (
-                          <div key={typeKey} className="space-y-1">
-                            <label
-                              className="block text-[11px] font-medium text-slate-700 truncate"
-                              title={typeMeta.label}
-                            >
-                              {typeMeta.short}{' '}
-                              <span className="text-slate-400 tabular-nums">
-                                ({poolCountsByType[typeKey] || 0})
-                              </span>
-                            </label>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <div>
-                                <span className="block text-[9.5px] text-slate-400 leading-none mb-0.5">
-                                  Qty
-                                </span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={counts[typeKey] ?? 0}
-                                  onChange={(e) =>
-                                    setCounts((prev) => ({
-                                      ...prev,
-                                      [typeKey]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                    }))
-                                  }
-                                  placeholder="Qty"
-                                  title="How many questions to pick (no limit)"
-                                  aria-label={`${typeMeta.short} question count`}
-                                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
-                                />
-                              </div>
-                              <div>
-                                <span className="block text-[9.5px] text-slate-400 leading-none mb-0.5">
-                                  Marks
-                                </span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={0.5}
-                                  value={sectionTargetMarks[typeKey] ?? ''}
-                                  onChange={(e) => {
-                                    const rawVal = e.target.value;
-                                    setSectionTargetMarks((prev) => ({
-                                      ...prev,
-                                      [typeKey]: rawVal,
-                                    }));
-                                    const num = Number(rawVal);
-                                    if (Number.isFinite(num) && num > 0) {
-                                      const neededQty = Math.max(1, Math.ceil(num / perMark));
-                                      setCounts((prev) => {
-                                        const cur = prev[typeKey] ?? 0;
-                                        if (cur === 0 || cur * perMark < num) {
-                                          return { ...prev, [typeKey]: neededQty };
-                                        }
-                                        return prev;
-                                      });
-                                    }
-                                  }}
-                                  placeholder="Marks"
-                                  title="Enter section marks (auto-adjusts Qty or Any X choice)"
-                                  aria-label={`${typeMeta.short} target marks`}
-                                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#14532D]"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={!selectedClassId || !selectedSubjectId || loadingQuestions || generatingPaper}
-                      onClick={() => void handleAutoGenerate()}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-                    >
-                      {generatingPaper ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Shuffle className="w-4 h-4" />
-                      )}
-                      <span>
-                        {generatingPaper
-                          ? 'Generating...'
-                          : previousGeneratedIds.length > 0
-                          ? 'Regenerate Fresh Paper'
-                          : 'Auto Generate Paper'}
-                      </span>
-                    </button>
-                  </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -1917,7 +1940,9 @@ export function DashboardPage() {
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
                 {[
                   { k: 'all' as const, label: 'All' },
-                  ...activeSubjectTypes.map((t) => ({ k: t.key, label: t.short })),
+                  ...(selectedClassId && selectedSubjectId
+                    ? activeSubjectTypes.map((t) => ({ k: t.key, label: t.short }))
+                    : []),
                 ].map((tab) => (
                   <button
                     key={tab.k}

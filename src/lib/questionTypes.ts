@@ -55,7 +55,7 @@ export const DEFAULT_QUESTION_TYPES: CustomQuestionType[] = [
     paperHeading: 'English Grammar & Composition',
     paperHeadingUr: 'انگریزی گرامر',
     languageScope: 'en',
-    subjectKeywords: '',
+    subjectKeywords: 'english, grammar',
     defaultMarks: 2,
     orderIndex: 40,
     isActive: true,
@@ -70,7 +70,7 @@ export const DEFAULT_QUESTION_TYPES: CustomQuestionType[] = [
     paperHeading: 'Urdu Grammar & Composition',
     paperHeadingUr: 'اردو قواعد و انشا',
     languageScope: 'ur',
-    subjectKeywords: '',
+    subjectKeywords: 'urdu, اردو, grammar, قواعد, qawaid',
     defaultMarks: 2,
     orderIndex: 50,
     isActive: true,
@@ -100,7 +100,7 @@ export const PRESET_QUESTION_TYPES: PresetQuestionTypeTemplate[] = [
     paperHeading: 'Write the meanings of the following words:',
     paperHeadingUr: 'مندرجہ ذیل الفاظ کے معنی لکھیں۔',
     languageScope: 'all',
-    subjectKeywords: '',
+    subjectKeywords: 'english, urdu, اردو, quran, tarjuma, islamiyat, islamiat, اسلامیات, ترجمۃ, arabic, عربی',
     defaultMarks: 1,
     orderIndex: 25,
   },
@@ -112,7 +112,7 @@ export const PRESET_QUESTION_TYPES: PresetQuestionTypeTemplate[] = [
     paperHeading: 'Write the summary / Khulasa of the following lesson:',
     paperHeadingUr: 'مندرجہ ذیل سبق کا خلاصہ اپنے الفاظ میں تحریر کریں۔',
     languageScope: 'all',
-    subjectKeywords: '',
+    subjectKeywords: 'urdu, اردو, english, islamiyat, islamiat, quran, tarjuma, اسلامیات, ترجمۃ',
     defaultMarks: 5,
     orderIndex: 55,
   },
@@ -124,7 +124,7 @@ export const PRESET_QUESTION_TYPES: PresetQuestionTypeTemplate[] = [
     paperHeading: 'Translate the following Quranic Ayats:',
     paperHeadingUr: 'مندرجہ ذیل آیاتِ مبارکہ کا با محاورہ ترجمہ لکھیں۔',
     languageScope: 'ur',
-    subjectKeywords: 'quran, tarjuma, islamiyat, اسلامیات, ترجمۃ',
+    subjectKeywords: 'quran, tarjuma, islamiyat, islamiat, islamic, اسلامیات, قرآن, ترجمۃ, arabic, عربی',
     defaultMarks: 5,
     orderIndex: 35,
   },
@@ -136,7 +136,7 @@ export const PRESET_QUESTION_TYPES: PresetQuestionTypeTemplate[] = [
     paperHeading: 'Explain the following passage / stanza with reference to the context:',
     paperHeadingUr: 'مندرجہ ذیل اشعار / پیراگراف کی تشریح مع حوالہ متن کریں۔',
     languageScope: 'ur',
-    subjectKeywords: '',
+    subjectKeywords: 'urdu, اردو, quran, tarjuma, islamiyat, islamiat, اسلامیات, ترجمۃ, arabic, عربی',
     defaultMarks: 5,
     orderIndex: 45,
   },
@@ -230,11 +230,111 @@ export function resolveEffectiveSubjectLanguage(subject?: Subject | null): 'en' 
   if (!subject) return 'bilingual';
   if (subject.language === 'en' || subject.language === 'ur') return subject.language;
   const lower = (subject.name || '').toLowerCase();
-  const mentionsUrdu = lower.includes('urdu') || lower.includes('اردو');
+  const mentionsUrdu =
+    lower.includes('urdu') ||
+    lower.includes('اردو') ||
+    lower.includes('quran') ||
+    lower.includes('tarjuma') ||
+    lower.includes('islamiyat') ||
+    lower.includes('islamiat') ||
+    lower.includes('اسلامیات') ||
+    lower.includes('قرآن') ||
+    lower.includes('ترجمۃ') ||
+    lower.includes('arabic') ||
+    lower.includes('عربی');
   const mentionsEnglish = lower.includes('english');
   if (mentionsUrdu && !mentionsEnglish) return 'ur';
   if (mentionsEnglish && !mentionsUrdu) return 'en';
   return 'bilingual';
+}
+
+const ISLAMIC_SUBJECT_TOKENS = [
+  'quran',
+  'tarjuma',
+  'islamiyat',
+  'islamiat',
+  'islamic',
+  'deenyat',
+  'diniyat',
+  'hadith',
+  'hadees',
+  'arabic',
+  'اسلامیات',
+  'قرآن',
+  'ترجمۃ',
+  'حدیث',
+  'عربی',
+  'دینیات',
+];
+
+const URDU_LIT_SUBJECT_TOKENS = [
+  'urdu',
+  'اردو',
+  'quran',
+  'tarjuma',
+  'islamiyat',
+  'islamiat',
+  'اسلامیات',
+  'ترجمۃ',
+  'arabic',
+  'عربی',
+  'persian',
+  'فارسی',
+];
+
+const LANGUAGE_SUBJECT_TOKENS = [
+  'english',
+  'urdu',
+  'اردو',
+  'grammar',
+  'composition',
+  'قواعد',
+  'qawaid',
+  'quran',
+  'tarjuma',
+  'islamiyat',
+  'islamiat',
+  'اسلامیات',
+  'ترجمۃ',
+  'arabic',
+  'عربی',
+];
+
+const COMPOSITION_SUBJECT_TOKENS = [
+  'english',
+  'urdu',
+  'اردو',
+  'grammar',
+  'composition',
+  'قواعد',
+  'qawaid',
+];
+
+function getSmartFallbackTokens(typeConfig: CustomQuestionType): string[] | null {
+  const combined = `${typeConfig.key || ''} ${typeConfig.label || ''} ${typeConfig.short || ''}`.toLowerCase();
+
+  if (/\b(ayat|ayats|ayah|surah|hadith|hadees|tarjuma|quran)\b/.test(combined) || /آیات|آیت|حدیث|ترجمہ|قرآن/.test(combined)) {
+    return ISLAMIC_SUBJECT_TOKENS;
+  }
+  if (typeConfig.key === 'grammar_en') {
+    return ['english', 'grammar'];
+  }
+  if (typeConfig.key === 'grammar_ur') {
+    return ['urdu', 'اردو', 'grammar', 'قواعد', 'qawaid'];
+  }
+  if (/\b(tashreeh|ashaar|ghazal|nazam|sabaq|markazi)\b/.test(combined) || /تشریح|اشعار|غزل|نظم|سبق/.test(combined)) {
+    return URDU_LIT_SUBJECT_TOKENS;
+  }
+  if (/\b(khulasa|summary)\b/.test(combined) || /خلاصہ/.test(combined)) {
+    return ['urdu', 'اردو', 'english', 'islamiyat', 'islamiat', 'quran', 'tarjuma', 'اسلامیات', 'ترجمۃ'];
+  }
+  if (/\b(story|letter|application|essay|paragraph|dialogue|comprehension|idiom|pair_of_words)\b/.test(combined) || /کہانی|خط|درخواست|مضمون/.test(combined)) {
+    return COMPOSITION_SUBJECT_TOKENS;
+  }
+  if (isWordsMeaningType(typeConfig.key) || /word.*meaning|الفاظ\s*معنی/.test(combined)) {
+    return LANGUAGE_SUBJECT_TOKENS;
+  }
+  return null;
 }
 
 export function matchesSubjectForType(
@@ -246,17 +346,34 @@ export function matchesSubjectForType(
   if (effLang === 'ur' && typeConfig.languageScope === 'en') return false;
   if (effLang === 'en' && typeConfig.languageScope === 'ur') return false;
 
-  const keywordsRaw = (typeConfig.subjectKeywords || '').trim();
-  if (!keywordsRaw) return true;
-
-  const tokens = keywordsRaw
-    .split(',')
-    .map((k) => k.trim().toLowerCase())
-    .filter(Boolean);
-  if (tokens.length === 0) return true;
-
   const subjName = (subject.name || '').toLowerCase();
-  return tokens.some((tok) => subjName.includes(tok));
+  const isPureEnglishSubject = subjName.includes('english') && !subjName.includes('urdu') && !subjName.includes('quran') && !subjName.includes('islami');
+
+  // Hard guard: Quranic / Ayat types never belong on English subjects
+  const combinedType = `${typeConfig.key || ''} ${typeConfig.label || ''}`.toLowerCase();
+  const isIslamicType =
+    /\b(ayat|ayats|ayah|surah|hadith|hadees|tarjuma|quran)\b/.test(combinedType) ||
+    /آیات|آیت|حدیث|ترجمہ|قرآن/.test(combinedType);
+  if (isIslamicType && isPureEnglishSubject) return false;
+
+  const keywordsRaw = (typeConfig.subjectKeywords || '').trim();
+  if (keywordsRaw) {
+    const tokens = keywordsRaw
+      .split(',')
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
+    if (tokens.length > 0) {
+      return tokens.some((tok) => subjName.includes(tok));
+    }
+  }
+
+  // Smart fallback even if an existing Firestore type document has empty subjectKeywords
+  const fallbackTokens = getSmartFallbackTokens(typeConfig);
+  if (fallbackTokens) {
+    return fallbackTokens.some((tok) => subjName.includes(tok));
+  }
+
+  return true;
 }
 
 export function getQuestionTypeMeta(
