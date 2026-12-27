@@ -217,13 +217,25 @@ export function ImageQuestionExtractorModal({
         if (res.status === 413) {
           throw new Error('This photo is too large to upload. Try a smaller or cropped image.');
         }
+        if ((res.status === 404 || res.status === 405) && !payload.error) {
+          throw new Error(
+            'Image scanner server route (/api/extract-questions) is not available on this live host. Use AI Studio Publish or attach a backend server (Cloud Run / Firebase Functions).'
+          );
+        }
         throw new Error(
           payload.error || `Could not extract questions (HTTP ${res.status}). Please try again.`
         );
       }
 
       if (!isJson) {
-        throw new Error('Unexpected response from the image scanner server. Please try again.');
+        if (contentType.includes('text/html')) {
+          throw new Error(
+            'Image scanner API (/api/extract-questions) is not running on this live host (static hosting like Firebase Hosting or GitHub Pages only serves the web page). Use AI Studio Publish or connect a backend server (Cloud Run / Firebase Functions).'
+          );
+        }
+        throw new Error(
+          `Unexpected response from the image scanner server (HTTP ${res.status}). Please try again.`
+        );
       }
 
       if (payload.error) {

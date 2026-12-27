@@ -1,0 +1,13 @@
+{
+  "name": "parchapro-functions",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "firebase-functions": "^6.0.1"
+  }
+}

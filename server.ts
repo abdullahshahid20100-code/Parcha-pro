@@ -107,7 +107,7 @@ async function startServer() {
   app.disable('x-powered-by');
   const smallJsonParser = express.json({ limit: '16kb' });
   app.use((req: Request, res: Response, next) => {
-    if (req.path === '/api/extract-questions') {
+    if (req.path.replace(/\/+$/, '').toLowerCase() === '/api/extract-questions') {
       next();
       return;
     }
