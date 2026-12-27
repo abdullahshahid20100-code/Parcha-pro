@@ -2,7 +2,34 @@ import type { DifficultyLevel, LanguageMode, QuestionType } from '../types/index
 
 export const GEMINI_API_KEY_STORAGE_KEY = 'parchapro_gemini_api_key';
 export const GEMINI_SCANNER_MODEL = 'gemini-3.5-flash-lite';
-const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_SCANNER_MODEL}:generateContent`;
+export const GEMINI_FALLBACK_MODEL = 'gemini-helium';
+const RETRY_DELAYS_MS = [1000, 2500];
+
+function buildGeminiEndpoint(model: string): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientHighDemandError(status: number, errorStatus: string, errorMessage: string): boolean {
+  const lower = errorMessage.toLowerCase();
+  return (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    status === 500 ||
+    errorStatus === 'UNAVAILABLE' ||
+    errorStatus === 'INTERNAL' ||
+    errorStatus === 'DEADLINE_EXCEEDED' ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('service unavailable') ||
+    lower.includes('try again later')
+  );
+}
 
 export interface AvailableTypeOption {
   key: string;
@@ -32,6 +59,7 @@ export interface ExtractQuestionsDirectParams {
   typeHint: string;
   languageHint: string;
   availableTypes: AvailableTypeOption[];
+  onStatus?: (message: string) => void;
 }
 
 export function getEnvGeminiApiKey(): string {
@@ -207,88 +235,174 @@ export async function extractQuestionsWithGeminiDirect(
     },
   };
 
-  let res: Response;
-  try {
-    res = await fetch(GEMINI_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
-        },
-        contents: [
+  const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [
           {
-            role: 'user',
-            parts: [
-              {
-                inlineData: {
-                  mimeType: params.mimeType,
-                  data: cleanBase64,
-                },
-              },
-              {
-                text: userPrompt,
-              },
-            ],
+            inlineData: {
+              mimeType: params.mimeType,
+              data: cleanBase64,
+            },
+          },
+          {
+            text: userPrompt,
           },
         ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema,
-        },
-      }),
-    });
-  } catch {
-    throw new GeminiScannerError(
-      'Network error while reaching Gemini API. Check your internet connection and try again.'
-    );
-  }
+      },
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema,
+    },
+  });
 
-  let data: {
+  type GeminiResponsePayload = {
     candidates?: Array<{
       content?: { parts?: Array<{ text?: string }> };
       finishReason?: string;
     }>;
     promptFeedback?: { blockReason?: string };
     error?: { message?: string; status?: string; code?: number };
-  } = {};
+  };
 
-  try {
-    data = (await res.json()) as typeof data;
-  } catch {
-    // non-JSON response handled below
+  const modelPlan: Array<{ model: string; retryDelaysMs: number[] }> = [
+    { model: GEMINI_SCANNER_MODEL, retryDelaysMs: RETRY_DELAYS_MS },
+    { model: GEMINI_FALLBACK_MODEL, retryDelaysMs: [1000] },
+  ];
+
+  let data: GeminiResponsePayload | null = null;
+  let lastError: GeminiScannerError | null = null;
+
+  for (let planIdx = 0; planIdx < modelPlan.length; planIdx += 1) {
+    const { model, retryDelaysMs } = modelPlan[planIdx];
+    const maxAttempts = retryDelaysMs.length + 1;
+    let shouldFallbackToNextModel = false;
+
+    if (planIdx > 0) {
+      params.onStatus?.(`Primary model busy — trying backup (${model})...`);
+    }
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (attempt > 0) {
+        const delayMs = retryDelaysMs[attempt - 1];
+        params.onStatus?.(
+          `High demand on ${model} — retrying (${attempt + 1}/${maxAttempts}) in ${(delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1)}s...`
+        );
+        await sleep(delayMs);
+      } else if (planIdx === 0) {
+        params.onStatus?.(`Reading questions from image (${model})...`);
+      }
+
+      let res: Response;
+      try {
+        res = await fetch(buildGeminiEndpoint(model), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: requestBody,
+        });
+      } catch {
+        lastError = new GeminiScannerError(
+          'Network error while reaching Gemini API. Check your internet connection and try again.'
+        );
+        if (attempt < retryDelaysMs.length) {
+          continue;
+        }
+        shouldFallbackToNextModel = false;
+        break;
+      }
+
+      let payload: GeminiResponsePayload = {};
+      try {
+        payload = (await res.json()) as GeminiResponsePayload;
+      } catch {
+        // non-JSON response handled below
+      }
+
+      if (res.ok) {
+        data = payload;
+        lastError = null;
+        break;
+      }
+
+      const apiMessage = payload.error?.message || '';
+      const errorStatus = payload.error?.status || '';
+      const lower = apiMessage.toLowerCase();
+
+      const isAuth =
+        res.status === 401 ||
+        res.status === 403 ||
+        lower.includes('api key') ||
+        lower.includes('api_key_invalid') ||
+        errorStatus === 'UNAUTHENTICATED' ||
+        errorStatus === 'PERMISSION_DENIED';
+
+      if (isAuth) {
+        throw new GeminiScannerError(
+          'Invalid or unauthorized Gemini API key. Please check your key and save it again.',
+          true
+        );
+      }
+
+      const isQuota =
+        res.status === 429 || lower.includes('quota') || lower.includes('resource_exhausted');
+      if (isQuota) {
+        lastError = new GeminiScannerError(
+          'Gemini API quota limit reached. Wait a moment and try again, or use another API key.'
+        );
+        shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
+        break;
+      }
+
+      const isNotFound = res.status === 404 || errorStatus === 'NOT_FOUND';
+      if (isNotFound) {
+        lastError = new GeminiScannerError(
+          apiMessage
+            ? `Gemini API error: ${apiMessage}`
+            : `Model ${model} is unavailable (HTTP 404).`
+        );
+        shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
+        break;
+      }
+
+      const isTransient = isTransientHighDemandError(res.status, errorStatus, apiMessage);
+      if (isTransient) {
+        lastError = new GeminiScannerError(
+          apiMessage
+            ? `Gemini API temporarily busy: ${apiMessage}`
+            : `Gemini API temporarily unavailable (HTTP ${res.status}). Please try again in a moment.`
+        );
+        if (attempt < retryDelaysMs.length) {
+          continue;
+        }
+        shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
+        break;
+      }
+
+      // Non-transient client error (e.g., invalid image/request format) — surface immediately
+      throw new GeminiScannerError(
+        apiMessage
+          ? `Gemini API error: ${apiMessage}`
+          : `Could not extract questions (HTTP ${res.status}).`
+      );
+    }
+
+    if (data) break;
+    if (!shouldFallbackToNextModel) break;
   }
 
-  if (!res.ok) {
-    const apiMessage = data.error?.message || '';
-    const lower = apiMessage.toLowerCase();
-    const isAuth =
-      res.status === 401 ||
-      res.status === 403 ||
-      lower.includes('api key') ||
-      lower.includes('api_key_invalid') ||
-      data.error?.status === 'UNAUTHENTICATED' ||
-      data.error?.status === 'PERMISSION_DENIED';
-
-    if (isAuth) {
-      throw new GeminiScannerError(
-        'Invalid or unauthorized Gemini API key. Please check your key and save it again.',
-        true
-      );
-    }
-    if (res.status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
-      throw new GeminiScannerError(
-        'Gemini API quota limit reached. Wait a moment and try again, or use another API key.'
-      );
-    }
-    throw new GeminiScannerError(
-      apiMessage
-        ? `Gemini API error: ${apiMessage}`
-        : `Could not extract questions (HTTP ${res.status}).`
+  if (!data) {
+    throw (
+      lastError ||
+      new GeminiScannerError('Could not extract questions right now. Please try again shortly.')
     );
   }
 

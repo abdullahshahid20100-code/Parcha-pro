@@ -89,6 +89,7 @@ export function ImageQuestionExtractorModal({
   const [mimeType, setMimeType] = useState<'image/jpeg' | 'image/png' | 'image/webp'>('image/jpeg');
 
   const [extracting, setExtracting] = useState(false);
+  const [extractingStatus, setExtractingStatus] = useState('');
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState<ExtractedDraft[]>([]);
@@ -216,6 +217,7 @@ export function ImageQuestionExtractorModal({
 
     setError('');
     setExtracting(true);
+    setExtractingStatus(`Reading questions from image (${GEMINI_SCANNER_MODEL})...`);
     try {
       const selectedClassName = classes.find((c) => c.id === classId)?.name || '';
       const selectedSubjectName = subjects.find((s) => s.id === subjectId)?.name || '';
@@ -240,6 +242,7 @@ export function ImageQuestionExtractorModal({
         typeHint,
         languageHint,
         availableTypes: availableTypesPayload,
+        onStatus: (msg) => setExtractingStatus(msg),
       });
 
       if (list.length === 0) {
@@ -273,6 +276,7 @@ export function ImageQuestionExtractorModal({
       setError(err instanceof Error ? err.message : 'Extraction failed. Please try again.');
     } finally {
       setExtracting(false);
+      setExtractingStatus('');
     }
   };
 
@@ -622,7 +626,7 @@ export function ImageQuestionExtractorModal({
                 {extracting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Reading questions from image...</span>
+                    <span>{extractingStatus || 'Reading questions from image...'}</span>
                   </>
                 ) : (
                   <>
