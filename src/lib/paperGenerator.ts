@@ -5,13 +5,7 @@ import type {
   SectionAttemptCounts,
 } from '../types/index.ts';
 
-export interface AutoGenerateCounts {
-  mcq: number;
-  short: number;
-  long: number;
-  grammar_en: number;
-  grammar_ur: number;
-}
+export type AutoGenerateCounts = Record<string, number>;
 
 export interface AutoGenerateResult {
   questions: PaperQuestionSnapshot[];
@@ -52,14 +46,26 @@ export function toSnapshot(q: Question): PaperQuestionSnapshot {
 export function autoGeneratePaperQuestions(
   pool: Question[],
   counts: AutoGenerateCounts,
-  excludeIds: Set<string>
+  excludeIds: Set<string>,
+  orderedTypeKeys?: QuestionType[]
 ): AutoGenerateResult {
-  const types: QuestionType[] = ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'];
+  const baseOrder: QuestionType[] =
+    orderedTypeKeys && orderedTypeKeys.length > 0
+      ? [...orderedTypeKeys]
+      : ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'];
+  const seenTypes = new Set<string>(baseOrder);
+  for (const key of Object.keys(counts)) {
+    if (!seenTypes.has(key) && (counts[key] || 0) > 0) {
+      seenTypes.add(key);
+      baseOrder.push(key);
+    }
+  }
+
   const selected: PaperQuestionSnapshot[] = [];
   const shortfalls: { type: QuestionType; requested: number; available: number }[] = [];
   let excludedReusedCount = 0;
 
-  for (const type of types) {
+  for (const type of baseOrder) {
     const requested = Math.max(0, Math.floor(counts[type] || 0));
     if (requested === 0) continue;
 

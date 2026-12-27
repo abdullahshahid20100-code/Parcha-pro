@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import type {
   AcademicClass,
   Chapter,
+  CustomQuestionType,
   DifficultyLevel,
   LanguageMode,
   Question,
@@ -10,8 +11,14 @@ import type {
   QuestionVisibility,
   Subject,
 } from '../types/index.ts';
-import { QUESTION_TYPE_LABELS } from '../types/index.ts';
 import type { QuestionInput } from '../lib/dataService.ts';
+import {
+  DEFAULT_QUESTION_TYPES,
+  filterTypesForSubject,
+  getQuestionTypeMeta,
+  isUrduType,
+  isWordsMeaningType,
+} from '../lib/questionTypes.ts';
 
 interface QuestionFormModalProps {
   open: boolean;
@@ -20,6 +27,7 @@ interface QuestionFormModalProps {
   classes: AcademicClass[];
   subjects: Subject[];
   chapters: Chapter[];
+  questionTypes?: CustomQuestionType[];
   initialQuestion?: Question | null;
   defaultClassId?: string;
   defaultSubjectId?: string;
@@ -38,6 +46,7 @@ export function QuestionFormModal({
   classes,
   subjects,
   chapters,
+  questionTypes,
   initialQuestion,
   defaultClassId = '',
   defaultSubjectId = '',
@@ -104,6 +113,26 @@ export function QuestionFormModal({
     }
   }, [open, initialQuestion, defaultClassId, defaultSubjectId, defaultChapterId, defaultVisibility, classes, subjects, chapters]);
 
+  const resolvedTypes = useMemo(
+    () => (questionTypes && questionTypes.length > 0 ? questionTypes : DEFAULT_QUESTION_TYPES),
+    [questionTypes]
+  );
+
+  const currentSubjectObj = useMemo(
+    () => subjects.find((s) => s.id === subjectId) || null,
+    [subjects, subjectId]
+  );
+
+  const availableTypes = useMemo(
+    () =>
+      filterTypesForSubject(
+        resolvedTypes,
+        currentSubjectObj,
+        initialQuestion ? [initialQuestion.type] : [type]
+      ),
+    [resolvedTypes, currentSubjectObj, initialQuestion, type]
+  );
+
   if (!open) return null;
 
   const filteredSubjects = subjects.filter((s) => s.classId === classId);
@@ -119,22 +148,26 @@ export function QuestionFormModal({
 
   const handleSubjectChange = (nextSubjectId: string) => {
     setSubjectId(nextSubjectId);
+    const nextSubj = subjects.find((s) => s.id === nextSubjectId);
+    if (nextSubj && !initialQuestion) {
+      setLanguage(nextSubj.language);
+    }
     const nextChap = chapters.find((c) => c.subjectId === nextSubjectId);
     setChapterId(nextChap?.id || '');
   };
 
   const handleTypeChange = (nextType: QuestionType) => {
     setType(nextType);
-    if (nextType === 'mcq' && !initialQuestion) setMarks(1);
-    if (nextType === 'short' && !initialQuestion) setMarks(2);
-    if (nextType === 'long' && !initialQuestion) setMarks(5);
-    if (nextType === 'grammar_en' && !initialQuestion) {
-      setMarks(2);
-      setLanguage('en');
-    }
-    if (nextType === 'grammar_ur' && !initialQuestion) {
-      setMarks(2);
-      setLanguage('ur');
+    if (!initialQuestion) {
+      const meta = getQuestionTypeMeta(resolvedTypes, nextType);
+      setMarks(meta.defaultMarks || 2);
+      if (meta.languageScope === 'en') {
+        setLanguage('en');
+      } else if (meta.languageScope === 'ur') {
+        setLanguage('ur');
+      } else if (currentSubjectObj) {
+        setLanguage(currentSubjectObj.language);
+      }
     }
   };
 
@@ -183,7 +216,8 @@ export function QuestionFormModal({
     }
   };
 
-  const isUrduInput = language === 'ur' || type === 'grammar_ur';
+  const isUrduInput = language === 'ur' || isUrduType(resolvedTypes, type);
+  const isWordPair = isWordsMeaningType(type);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
@@ -268,9 +302,9 @@ export function QuestionFormModal({
                 onChange={(e) => handleTypeChange(e.target.value as QuestionType)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#14532D]"
               >
-                {(Object.keys(QUESTION_TYPE_LABELS) as QuestionType[]).map((k) => (
-                  <option key={k} value={k}>
-                    {QUESTION_TYPE_LABELS[k].label}
+                {availableTypes.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    {t.label}
                   </option>
                 ))}
               </select>
@@ -316,14 +350,14 @@ export function QuestionFormModal({
           {language !== 'ur' && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Question Text (English) *
+                {isWordPair ? 'Word (English) *' : 'Question Text (English) *'}
               </label>
               <textarea
-                rows={2}
+                rows={isWordPair ? 1 : 2}
                 maxLength={2000}
                 value={questionText}
                 onChange={(e) => setQuestionText(e.target.value)}
-                placeholder="Enter question text in English..."
+                placeholder={isWordPair ? 'Enter only the word (put meaning below)...' : 'Enter question text in English...'}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
               />
             </div>
@@ -332,15 +366,16 @@ export function QuestionFormModal({
           {(language === 'ur' || language === 'bilingual') && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Question Text (Urdu / RTL) {language === 'ur' ? '*' : ''}
+                {isWordPair ? 'Word / لفظ (Urdu / Arabic RTL)' : 'Question Text (Urdu / RTL)'}{' '}
+                {language === 'ur' ? '*' : ''}
               </label>
               <textarea
-                rows={2}
+                rows={isWordPair ? 1 : 2}
                 dir="rtl"
                 maxLength={2000}
                 value={questionTextUr}
                 onChange={(e) => setQuestionTextUr(e.target.value)}
-                placeholder="سوال یہاں اردو میں درج کریں..."
+                placeholder={isWordPair ? 'صرف لفظ لکھیں (معنی نیچے جوابی خانے میں لکھیں)...' : 'سوال یہاں اردو میں درج کریں...'}
                 className="w-full px-3 py-2 text-base font-urdu text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
               />
             </div>
@@ -389,16 +424,22 @@ export function QuestionFormModal({
           {type !== 'mcq' && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Answer Key / Marking Rubric (optional)
+                {isWordPair
+                  ? 'Meaning / Translation (prints only on Answer Key)'
+                  : 'Answer Key / Marking Rubric (optional)'}
               </label>
               <textarea
-                rows={2}
+                rows={isWordPair ? 1 : 2}
                 dir={isUrduInput ? 'rtl' : 'ltr'}
                 maxLength={4000}
                 value={answerText}
                 onChange={(e) => setAnswerText(e.target.value)}
                 placeholder={
-                  isUrduInput
+                  isWordPair
+                    ? isUrduInput
+                      ? 'لفظ کے معنی یہاں درج کریں...'
+                      : 'Enter the meaning here (students will not see it on paper)...'
+                    : isUrduInput
                     ? 'جوابی کلید یہاں درج کریں...'
                     : 'Model answer or key points for the Answer Key page...'
                 }

@@ -30,6 +30,7 @@ import {
   deleteChapter,
   deleteClass,
   deleteQuestion,
+  deleteQuestionType,
   deleteSubject,
   listAllSchoolBranding,
   listAllUserUsage,
@@ -37,8 +38,10 @@ import {
   listClasses,
   listProfiles,
   listQuestions,
+  listQuestionTypes,
   listSubjects,
   listUserDevices,
+  saveQuestionType,
   setUserPlan,
   updateChapter,
   updateClass,
@@ -56,21 +59,31 @@ import {
   resolveUserPlan,
 } from '../lib/plans.ts';
 import {
-  QUESTION_TYPE_LABELS,
-  type AcademicClass,
-  type Chapter,
-  type DifficultyLevel,
-  type LanguageMode,
-  type Question,
-  type QuestionType,
-  type SchoolBranding,
-  type Subject,
-  type UserPlan,
-  type UserProfile,
-  type UserUsage,
+  DEFAULT_QUESTION_TYPES,
+  getQuestionTypeMeta,
+  mergeQuestionTypes,
+  PRESET_QUESTION_TYPES,
+  resolveImportTypeKey,
+  slugifyQuestionTypeKey,
+  type PresetQuestionTypeTemplate,
+} from '../lib/questionTypes.ts';
+import type {
+  AcademicClass,
+  Chapter,
+  CustomQuestionType,
+  DifficultyLevel,
+  LanguageMode,
+  Question,
+  QuestionType,
+  SchoolBranding,
+  Subject,
+  TypeLanguageScope,
+  UserPlan,
+  UserProfile,
+  UserUsage,
 } from '../types/index.ts';
 
-type AdminTab = 'curriculum' | 'questions' | 'import' | 'users';
+type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users';
 
 function formatFirestoreDate(value?: { toDate?: () => Date }): string {
   if (!value || typeof value.toDate !== 'function') return '—';
@@ -93,7 +106,6 @@ interface ParsedImportRow {
   summary: string;
 }
 
-const VALID_TYPES = new Set<QuestionType>(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur']);
 const VALID_LANGS = new Set<LanguageMode>(['en', 'ur', 'bilingual']);
 const VALID_DIFFS = new Set<DifficultyLevel>(['easy', 'medium', 'hard']);
 
@@ -106,12 +118,13 @@ export function AdminPage() {
 }
 
 function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, refreshQuestionTypes } = useAuth();
   const [tab, setTab] = useState<AdminTab>('curriculum');
 
   const [classes, setClasses] = useState<AcademicClass[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [customTypeDocs, setCustomTypeDocs] = useState<CustomQuestionType[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [brandings, setBrandings] = useState<SchoolBranding[]>([]);
@@ -154,6 +167,26 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [imageModalOpen, setImageModalOpen] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
 
+  // Custom Question Type / Section form
+  const [editingTypeKey, setEditingTypeKey] = useState<string | null>(null);
+  const [typeKeyInput, setTypeKeyInput] = useState('');
+  const [typeLabel, setTypeLabel] = useState('');
+  const [typeLabelUr, setTypeLabelUr] = useState('');
+  const [typeShort, setTypeShort] = useState('');
+  const [typeHeading, setTypeHeading] = useState('');
+  const [typeHeadingUr, setTypeHeadingUr] = useState('');
+  const [typeLangScope, setTypeLangScope] = useState<TypeLanguageScope>('all');
+  const [typeSubjectKeywords, setTypeSubjectKeywords] = useState('');
+  const [typeDefaultMarks, setTypeDefaultMarks] = useState<number>(2);
+  const [typeOrder, setTypeOrder] = useState<number>(60);
+  const [typeActive, setTypeActive] = useState(true);
+  const [savingType, setSavingType] = useState(false);
+
+  const mergedQuestionTypes = useMemo(
+    () => mergeQuestionTypes(customTypeDocs),
+    [customTypeDocs]
+  );
+
   // Bulk import state
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importClassId, setImportClassId] = useState('');
@@ -167,10 +200,11 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     if (!user) return;
     setLoading(true);
     try {
-      const [cls, sub, chap, qs, profs, brands, usageList] = await Promise.all([
+      const [cls, sub, chap, qTypes, qs, profs, brands, usageList] = await Promise.all([
         listClasses(true),
         listSubjects(undefined, true),
         listChapters(undefined, true),
+        listQuestionTypes(true).catch(() => []),
         listQuestions(user.uid, isAdmin),
         isAdmin ? listProfiles() : Promise.resolve([]),
         isAdmin ? listAllSchoolBranding() : Promise.resolve([]),
@@ -179,6 +213,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       setClasses(cls);
       setSubjects(sub);
       setChapters(chap);
+      setCustomTypeDocs(qTypes);
       setQuestions(qs);
       setProfiles(profs);
       setBrandings(brands);
@@ -456,17 +491,124 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     }
   };
 
+  // Custom Question Type CRUD handlers
+  const resetTypeForm = () => {
+    setEditingTypeKey(null);
+    setTypeKeyInput('');
+    setTypeLabel('');
+    setTypeLabelUr('');
+    setTypeShort('');
+    setTypeHeading('');
+    setTypeHeadingUr('');
+    setTypeLangScope('all');
+    setTypeSubjectKeywords('');
+    setTypeDefaultMarks(2);
+    setTypeOrder(60);
+    setTypeActive(true);
+  };
+
+  const applyPresetType = (preset: PresetQuestionTypeTemplate) => {
+    setEditingTypeKey(null);
+    setTypeKeyInput(preset.key);
+    setTypeLabel(preset.label);
+    setTypeLabelUr(preset.labelUr);
+    setTypeShort(preset.short);
+    setTypeHeading(preset.paperHeading);
+    setTypeHeadingUr(preset.paperHeadingUr);
+    setTypeLangScope(preset.languageScope);
+    setTypeSubjectKeywords(preset.subjectKeywords);
+    setTypeDefaultMarks(preset.defaultMarks);
+    setTypeOrder(preset.orderIndex);
+    setTypeActive(true);
+  };
+
+  const startEditType = (t: CustomQuestionType) => {
+    setEditingTypeKey(t.key);
+    setTypeKeyInput(t.key);
+    setTypeLabel(t.label);
+    setTypeLabelUr(t.labelUr || '');
+    setTypeShort(t.short);
+    setTypeHeading(t.paperHeading || '');
+    setTypeHeadingUr(t.paperHeadingUr || '');
+    setTypeLangScope(t.languageScope || 'all');
+    setTypeSubjectKeywords(t.subjectKeywords || '');
+    setTypeDefaultMarks(t.defaultMarks || 2);
+    setTypeOrder(t.orderIndex ?? 60);
+    setTypeActive(t.isActive !== false);
+  };
+
+  const handleSaveType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !typeLabel.trim()) return;
+    const derivedKey = editingTypeKey || slugifyQuestionTypeKey(typeKeyInput || typeLabel);
+    if (!derivedKey || derivedKey.length < 2) {
+      setNotice({
+        tone: 'error',
+        text: 'Please provide an English label or slug key (at least 2 characters).',
+      });
+      return;
+    }
+    setSavingType(true);
+    setNotice(null);
+    try {
+      await saveQuestionType(user.uid, {
+        key: derivedKey,
+        label: typeLabel,
+        labelUr: typeLabelUr,
+        short: typeShort || typeLabel.slice(0, 20),
+        paperHeading: typeHeading || typeLabel,
+        paperHeadingUr: typeHeadingUr || typeLabelUr,
+        languageScope: typeLangScope,
+        subjectKeywords: typeSubjectKeywords,
+        defaultMarks: typeDefaultMarks,
+        orderIndex: typeOrder,
+        isActive: typeActive,
+      });
+      setNotice({
+        tone: 'success',
+        text: editingTypeKey
+          ? `Updated type "${typeLabel}".`
+          : `Added new question type "${typeLabel}".`,
+      });
+      resetTypeForm();
+      await Promise.all([loadAll(), refreshQuestionTypes()]);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setSavingType(false);
+    }
+  };
+
+  const handleDeleteType = async (t: CustomQuestionType) => {
+    try {
+      await deleteQuestionType(t.key);
+      setNotice({
+        tone: 'success',
+        text: t.isBuiltin
+          ? `Restored "${t.label}" to default settings.`
+          : `Deleted custom type "${t.label}".`,
+      });
+      if (editingTypeKey === t.key) resetTypeForm();
+      await Promise.all([loadAll(), refreshQuestionTypes()]);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    }
+  };
+
   // Bulk Import parsing (CSV or JSON)
   const validateRawRecords = (records: Record<string, unknown>[]): ParsedImportRow[] => {
     return records.map((raw, i) => {
       const rowNum = i + 1;
-      const type = String(raw.type || 'mcq').trim().toLowerCase() as QuestionType;
+      const rawTypeStr = String(raw.type || 'mcq').trim();
+      const resolvedType = resolveImportTypeKey(rawTypeStr, mergedQuestionTypes);
+      const type = resolvedType || (rawTypeStr.toLowerCase() as QuestionType);
+      const typeMeta = getQuestionTypeMeta(mergedQuestionTypes, type);
       const language = String(raw.language || 'en').trim().toLowerCase() as LanguageMode;
       const difficulty = String(raw.difficulty || 'medium').trim().toLowerCase() as DifficultyLevel;
       const questionText = String(raw.questionText ?? raw.question_text ?? '').trim();
       const questionTextUr = String(raw.questionTextUr ?? raw.question_text_ur ?? '').trim();
       const answerText = String(raw.answerText ?? raw.answer_text ?? '').trim();
-      const marks = Number(raw.marks ?? (type === 'mcq' ? 1 : type === 'short' ? 2 : 5));
+      const marks = Number(raw.marks ?? typeMeta.defaultMarks ?? 2);
       const classId = String(raw.classId ?? raw.class_id ?? importClassId).trim();
       const subjectId = String(raw.subjectId ?? raw.subject_id ?? importSubjectId).trim();
       const chapterId = String(raw.chapterId ?? raw.chapter_id ?? importChapterId).trim();
@@ -495,8 +637,8 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
 
       const summary = (questionText || questionTextUr).slice(0, 80) || '(Empty question)';
 
-      if (!VALID_TYPES.has(type)) {
-        return { rowNum, valid: false, error: `Invalid type "${type}"`, summary };
+      if (!resolvedType) {
+        return { rowNum, valid: false, error: `Invalid type "${rawTypeStr}"`, summary };
       }
       if (!VALID_LANGS.has(language)) {
         return { rowNum, valid: false, error: `Invalid language "${language}"`, summary };
@@ -756,6 +898,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                 {(
                   [
                     { k: 'curriculum', label: 'Curriculum' },
+                    { k: 'types', label: `Types & Sections (${mergedQuestionTypes.length})` },
                     { k: 'questions', label: 'Question Bank' },
                     { k: 'import', label: 'Bulk Import' },
                     { k: 'users', label: `Users (${userRows.length})` },
@@ -1164,6 +1307,321 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               </div>
             </section>
           </div>
+        ) : tab === 'types' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Add / Edit Question Type & Paper Heading Form */}
+            <section className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {editingTypeKey ? `Edit Type: ${editingTypeKey}` : 'Add Custom Question Type / Section'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Add sections like Khulasa, Words/Meanings, Ayats, Story, Letter, or Essay with custom paper statements and Urdu/English subject rules.
+                </p>
+              </div>
+
+              {!editingTypeKey && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium text-slate-600">Quick Pakistani Presets (click to fill):</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRESET_QUESTION_TYPES.map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => applyPresetType(preset)}
+                        className="px-2 py-1 text-[11px] font-medium text-[#14532D] bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 transition-colors"
+                      >
+                        + {preset.short}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleSaveType} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Type Name (English) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={typeLabel}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTypeLabel(val);
+                        if (!editingTypeKey && !typeShort) {
+                          // keep typeShort synced only if untouched
+                        }
+                      }}
+                      placeholder="e.g., Words / Meanings"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Short Tab Label *
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={typeShort}
+                      onChange={(e) => setTypeShort(e.target.value)}
+                      placeholder="e.g., Words/Meanings"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Urdu Name (اردو نام)
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      maxLength={120}
+                      value={typeLabelUr}
+                      onChange={(e) => setTypeLabelUr(e.target.value)}
+                      placeholder="مثلاً: الفاظ معنی"
+                      className="w-full px-3 py-2 text-sm font-urdu text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Slug Key (auto if blank)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      disabled={Boolean(editingTypeKey)}
+                      value={editingTypeKey || typeKeyInput}
+                      onChange={(e) => setTypeKeyInput(slugifyQuestionTypeKey(e.target.value))}
+                      placeholder={slugifyQuestionTypeKey(typeLabel) || 'e.g., words_meaning'}
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md disabled:bg-slate-50 focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Paper Statement (English) — printed above questions
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={typeHeading}
+                    onChange={(e) => setTypeHeading(e.target.value)}
+                    placeholder="e.g., Write the meanings of the following words:"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Paper Statement (Urdu RTL) — printed on Urdu / Bilingual papers
+                  </label>
+                  <input
+                    type="text"
+                    dir="rtl"
+                    maxLength={300}
+                    value={typeHeadingUr}
+                    onChange={(e) => setTypeHeadingUr(e.target.value)}
+                    placeholder="مثلاً: مندرجہ ذیل الفاظ کے معنی لکھیں۔"
+                    className="w-full px-3 py-2 text-sm font-urdu text-right border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Language Scope
+                    </label>
+                    <select
+                      value={typeLangScope}
+                      onChange={(e) => setTypeLangScope(e.target.value as TypeLanguageScope)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#14532D]"
+                    >
+                      <option value="all">All Subjects</option>
+                      <option value="en">English Only</option>
+                      <option value="ur">Urdu Only</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Default Marks
+                    </label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={100}
+                      step={0.5}
+                      value={typeDefaultMarks}
+                      onChange={(e) => setTypeDefaultMarks(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Print Order
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999}
+                      value={typeOrder}
+                      onChange={(e) => setTypeOrder(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Show Only For Subjects Containing (optional, comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={typeSubjectKeywords}
+                    onChange={(e) => setTypeSubjectKeywords(e.target.value)}
+                    placeholder="e.g., Grammar (or leave blank for all subjects)"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Example: Type <code className="font-mono">grammar</code> so Story / Letter only show when building an Urdu Grammar or English Grammar paper. Leave blank to show on every subject matching the Language Scope.
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={typeActive}
+                    onChange={(e) => setTypeActive(e.target.checked)}
+                    className="accent-[#14532D]"
+                  />
+                  <span>Active in Paper Builder &amp; Scanner</span>
+                </label>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingType}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50"
+                  >
+                    {savingType && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{editingTypeKey ? 'Update Type & Statement' : 'Save Custom Type'}</span>
+                  </button>
+                  {(editingTypeKey || typeLabel) && (
+                    <button
+                      type="button"
+                      onClick={resetTypeForm}
+                      className="px-3 py-2 text-xs border border-slate-300 rounded-md hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </form>
+            </section>
+
+            {/* Configured Types List */}
+            <section className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Configured Paper Sections &amp; Types ({mergedQuestionTypes.length})
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Printed on A4 papers in ascending Print Order. Click Edit to customize any statement or subject rule.
+                  </p>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-200 border-t border-slate-200">
+                {mergedQuestionTypes.map((t) => {
+                  const hasOverrideDoc = customTypeDocs.some((d) => d.key === t.key || d.id === t.key);
+                  return (
+                    <div
+                      key={t.key}
+                      className={`py-3 flex items-start justify-between gap-3 ${
+                        t.isActive === false ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-900">{t.label}</span>
+                          {t.labelUr && (
+                            <span dir="rtl" className="font-urdu text-sm text-slate-700">
+                              ({t.labelUr})
+                            </span>
+                          )}
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded">
+                            {t.key}
+                          </span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 bg-emerald-50 text-[#14532D] border border-emerald-200 rounded">
+                            {t.languageScope === 'ur'
+                              ? 'Urdu Only'
+                              : t.languageScope === 'en'
+                              ? 'English Only'
+                              : 'All Languages'}
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            Order {t.orderIndex} · {t.defaultMarks}m
+                          </span>
+                          {t.isActive === false && (
+                            <span className="text-[10px] font-semibold text-red-700 bg-red-50 px-1.5 py-0.5 rounded">
+                              Hidden
+                            </span>
+                          )}
+                        </div>
+                        {(t.paperHeading || t.paperHeadingUr) && (
+                          <div className="text-xs text-slate-600 space-y-0.5">
+                            {t.paperHeading && <p>EN Statement: {t.paperHeading}</p>}
+                            {t.paperHeadingUr && (
+                              <p dir="rtl" className="font-urdu text-right text-sm text-slate-700">
+                                {t.paperHeadingUr}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {t.subjectKeywords && (
+                          <p className="text-[11px] text-amber-800">
+                            Subject filter: <span className="font-medium">{t.subjectKeywords}</span>
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditType(t)}
+                          className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+                          aria-label={`Edit ${t.label}`}
+                          title="Edit type & paper statement"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        {(!t.isBuiltin || hasOverrideDoc) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteType(t)}
+                            className="p-1.5 text-slate-500 hover:text-red-700 rounded"
+                            aria-label={t.isBuiltin ? `Reset ${t.label}` : `Delete ${t.label}`}
+                            title={t.isBuiltin ? 'Reset to default' : 'Delete custom type'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
         ) : tab === 'questions' ? (
           <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1231,9 +1689,9 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                 className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
                 <option value="all">All Types</option>
-                {(Object.keys(QUESTION_TYPE_LABELS) as QuestionType[]).map((k) => (
-                  <option key={k} value={k}>
-                    {QUESTION_TYPE_LABELS[k].label}
+                {mergedQuestionTypes.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    {t.label}
                   </option>
                 ))}
               </select>
@@ -1261,11 +1719,12 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                   const cls = classes.find((c) => c.id === q.classId);
                   const subj = subjects.find((s) => s.id === q.subjectId);
                   const ch = chapters.find((c) => c.id === q.chapterId);
+                  const typeMeta = getQuestionTypeMeta(mergedQuestionTypes, q.type);
                   return (
                     <div key={q.id} className="py-4 flex items-start justify-between gap-4">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="text-xs text-slate-500">
-                          {QUESTION_TYPE_LABELS[q.type].label}
+                          {typeMeta.label}
                           <span aria-hidden="true"> · </span>
                           {cls?.name} / {subj?.name} / Ch {ch?.chapterNumber}
                           <span aria-hidden="true"> · </span>
@@ -1555,7 +2014,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     Registered Users &amp; Schools ({filteredUserRows.length})
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Assign Free (5 papers / 30 days, 1 school, 1 device), Basic (Rs 300/mo: 60/month, 3 schools, 3 devices), or Premium (Rs 1,500/mo: All Unlimited).
+                    Assign Free (5 papers / day for 30 days, 1 school, 1 device), Basic (Rs 300/mo: 60/month, 3 schools, 3 devices), or Premium (Rs 1,500/mo: All Unlimited).
                   </p>
                 </div>
                 <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -1744,7 +2203,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                                                 ? 'Premium (Rs 1,500/mo — All Unlimited, 30 days)'
                                                 : opt.id === 'basic'
                                                 ? 'Basic (Rs 300/mo — 60/month, 3 devices, 3 schools, 30 days)'
-                                                : 'Free (5 papers / 30 days, 1 school, 1 device)'
+                                                : 'Free (5 papers / day for 30 days, 1 school, 1 device)'
                                             }
                                           >
                                             {active && !isUpdating && <Check className="w-3 h-3" />}
@@ -1809,6 +2268,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
         classes={classes}
         subjects={subjects}
         chapters={chapters}
+        questionTypes={mergedQuestionTypes}
         initialQuestion={editingQuestion}
         defaultClassId={qFilterClass}
         defaultSubjectId={qFilterSubj}
@@ -1831,6 +2291,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
         classes={classes}
         subjects={subjects}
         chapters={chapters}
+        questionTypes={mergedQuestionTypes}
         defaultClassId={qFilterClass || importClassId}
         defaultSubjectId={qFilterSubj || importSubjectId}
         defaultChapterId={importChapterId}

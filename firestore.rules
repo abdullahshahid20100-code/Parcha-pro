@@ -178,7 +178,7 @@ service cloud.firestore {
         isValidId(data.classId) &&
         isValidId(data.subjectId) &&
         isValidId(data.chapterId) &&
-        (data.type == 'mcq' || data.type == 'short' || data.type == 'long' || data.type == 'grammar_en' || data.type == 'grammar_ur') &&
+        data.type is string && data.type.size() >= 2 && data.type.size() <= 40 && data.type.matches('^[a-z0-9_]+$') &&
         (data.language == 'en' || data.language == 'ur' || data.language == 'bilingual') &&
         data.questionText is string && data.questionText.size() >= 1 && data.questionText.size() <= 2000 &&
         isSafeOptionalString(data, 'questionTextUr', 2000) &&
@@ -211,7 +211,7 @@ service cloud.firestore {
         (data.language == 'en' || data.language == 'ur' || data.language == 'bilingual') &&
         data.includeAnswerKey is bool &&
         data.questions is list && data.questions.size() <= 150 && (data.questions.size() == 0 || data.questions[0] is map) &&
-        (!('attemptCounts' in data) || (data.attemptCounts is map && data.attemptCounts.size() <= 5)) &&
+        (!('attemptCounts' in data) || (data.attemptCounts is map && data.attemptCounts.size() <= 30)) &&
         (!('previousQuestionIds' in data) || (data.previousQuestionIds is list && data.previousQuestionIds.size() <= 200 && (data.previousQuestionIds.size() == 0 || data.previousQuestionIds[0] is string))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -226,6 +226,26 @@ service cloud.firestore {
         docId == data.subjectId + '_' + data.chapterId &&
         data.usedQuestionIds is list && data.usedQuestionIds.size() <= 300 &&
         (data.usedQuestionIds.size() == 0 || data.usedQuestionIds[0] is string) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionType(data, docId) {
+      return data.keys().hasAll(['key', 'label', 'short', 'languageScope', 'defaultMarks', 'orderIndex', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['key', 'label', 'labelUr', 'short', 'paperHeading', 'paperHeadingUr', 'languageScope', 'subjectKeywords', 'defaultMarks', 'orderIndex', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.key is string && data.key.size() >= 2 && data.key.size() <= 40 && data.key.matches('^[a-z0-9_]+$') &&
+        data.key == docId &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+        isSafeOptionalString(data, 'labelUr', 120) &&
+        data.short is string && data.short.size() >= 1 && data.short.size() <= 40 &&
+        isSafeOptionalString(data, 'paperHeading', 300) &&
+        isSafeOptionalString(data, 'paperHeadingUr', 300) &&
+        data.languageScope in ['all', 'en', 'ur'] &&
+        isSafeOptionalString(data, 'subjectKeywords', 200) &&
+        data.defaultMarks is number && data.defaultMarks >= 0.5 && data.defaultMarks <= 100 &&
+        data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 999 &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -523,6 +543,28 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['usedQuestionIds', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(rotationId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /questionTypes/{typeId} — Admin-configured custom question types & headings
+    // -------------------------------------------------------------------------
+    match /questionTypes/{typeId} {
+      allow get: if isSignedIn() && isValidId(typeId) && (existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if isSignedIn() && isValidId(typeId) &&
+        isValidQuestionType(incoming(), typeId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() && isValidId(typeId) &&
+        isValidQuestionType(incoming(), typeId) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['label', 'labelUr', 'short', 'paperHeading', 'paperHeadingUr', 'languageScope', 'subjectKeywords', 'defaultMarks', 'orderIndex', 'isActive', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(typeId) && isAdmin();
     }
   }
 }

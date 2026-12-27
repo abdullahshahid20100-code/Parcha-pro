@@ -14,6 +14,7 @@ import {
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
+  type CustomQuestionType,
   type SchoolBranding,
   type UserDevice,
   type UserPlan,
@@ -26,9 +27,11 @@ import {
   getUserUsage,
   incrementPaperUsage,
   listExtraSchools,
+  listQuestionTypes,
   listUserDevices,
   registerOrTouchUserDevice,
 } from '../lib/dataService.ts';
+import { DEFAULT_QUESTION_TYPES, mergeQuestionTypes } from '../lib/questionTypes.ts';
 import { detectDeviceLabel, getOrCreateDeviceId } from '../lib/deviceId.ts';
 import { auth, db } from '../lib/firebase.ts';
 import {
@@ -48,6 +51,8 @@ interface AuthContextValue {
   schools: SchoolBranding[];
   activeSchoolKey: string;
   setActiveSchoolKey: (key: string) => void;
+  questionTypes: CustomQuestionType[];
+  refreshQuestionTypes: () => Promise<void>;
   authReady: boolean;
   isAdmin: boolean;
   plan: UserPlan;
@@ -156,6 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [extraSchools, setExtraSchools] = useState<SchoolBranding[]>([]);
   const [activeSchoolKey, setActiveSchoolKeyState] = useState<string>('primary');
   const [usage, setUsage] = useState<UserUsage | null>(null);
+  const [questionTypes, setQuestionTypes] = useState<CustomQuestionType[]>(DEFAULT_QUESTION_TYPES);
   const [activeDevices, setActiveDevices] = useState<UserDevice[]>([]);
   const [deviceLimitBlocked, setDeviceLimitBlocked] = useState(false);
   const currentDeviceId = useMemo(() => getOrCreateDeviceId(), []);
@@ -256,6 +262,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshQuestionTypes = useCallback(async () => {
+    try {
+      const docs = await listQuestionTypes(false);
+      setQuestionTypes(mergeQuestionTypes(docs));
+    } catch {
+      setQuestionTypes(DEFAULT_QUESTION_TYPES);
+    }
+  }, []);
+
   const syncDeviceAccess = useCallback(
     async (uid: string, resolvedPlan: UserPlan, isAdminUser: boolean) => {
       try {
@@ -291,6 +306,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setExtraSchools([]);
         setActiveSchoolKeyState('primary');
         setUsage(null);
+        setQuestionTypes(DEFAULT_QUESTION_TYPES);
         setActiveDevices([]);
         setDeviceLimitBlocked(false);
         setIsAdmin(false);
@@ -305,10 +321,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await Promise.all([
         loadSchoolsForUser(firebaseUser.uid),
         loadUsageForUser(firebaseUser.uid),
+        refreshQuestionTypes(),
         syncDeviceAccess(firebaseUser.uid, resolvedPlan, synced.isAdmin),
       ]);
     },
-    [loadSchoolsForUser, loadUsageForUser, syncDeviceAccess]
+    [loadSchoolsForUser, loadUsageForUser, refreshQuestionTypes, syncDeviceAccess]
   );
 
   const recheckDeviceAccess = useCallback(async () => {
@@ -413,6 +430,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         schools,
         activeSchoolKey,
         setActiveSchoolKey,
+        questionTypes,
+        refreshQuestionTypes,
         authReady,
         isAdmin,
         plan,

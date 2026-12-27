@@ -17,9 +17,11 @@ import {
   type QueryConstraint,
 } from 'firebase/firestore';
 import { PLAN_DURATION_MS } from './plans.ts';
+import { isValidQuestionTypeKey, slugifyQuestionTypeKey } from './questionTypes.ts';
 import {
   type AcademicClass,
   type Chapter,
+  type CustomQuestionType,
   type DifficultyLevel,
   type LanguageMode,
   type PaperQuestionSnapshot,
@@ -30,6 +32,7 @@ import {
   type SchoolBranding,
   type SectionAttemptCounts,
   type Subject,
+  type TypeLanguageScope,
   type UserDevice,
   type UserProfile,
   type UserUsage,
@@ -681,11 +684,12 @@ export interface QuestionInput {
 }
 
 function buildCleanQuestionFields(input: QuestionInput): Record<string, unknown> {
+  const cleanType = slugifyQuestionTypeKey(String(input.type || 'short')) || 'short';
   const payload: Record<string, unknown> = {
     classId: input.classId,
     subjectId: input.subjectId,
     chapterId: input.chapterId,
-    type: input.type,
+    type: cleanType,
     language: input.language,
     questionText: input.questionText.trim().slice(0, 2000),
     questionTextUr: (input.questionTextUr || '').trim().slice(0, 2000),
@@ -867,11 +871,15 @@ export interface SavedPaperInput {
 function sanitizeAttemptCounts(input?: SectionAttemptCounts): SectionAttemptCounts {
   const clean: SectionAttemptCounts = {};
   if (!input) return clean;
-  const keys: QuestionType[] = ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'];
-  for (const k of keys) {
-    const val = Number(input[k]);
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(input)) {
+    if (count >= 30) break;
+    const key = slugifyQuestionTypeKey(rawKey);
+    if (!isValidQuestionTypeKey(key)) continue;
+    const val = Number(rawVal);
     if (Number.isFinite(val) && val >= 1 && val <= 150) {
-      clean[k] = Math.floor(val);
+      clean[key] = Math.floor(val);
+      count += 1;
     }
   }
   return clean;
@@ -1043,4 +1051,87 @@ export async function recordChapterRotationIds(
     })
   );
 }
+
+// -----------------------------------------------------------------------------
+// Custom Question Types & Paper Section Headings CRUD
+// -----------------------------------------------------------------------------
+export interface QuestionTypeConfigInput {
+  key: string;
+  label: string;
+  labelUr?: string;
+  short: string;
+  paperHeading?: string;
+  paperHeadingUr?: string;
+  languageScope: TypeLanguageScope;
+  subjectKeywords?: string;
+  defaultMarks: number;
+  orderIndex: number;
+  isActive: boolean;
+}
+
+export async function listQuestionTypes(includeInactive = false): Promise<CustomQuestionType[]> {
+  const path = 'questionTypes';
+  try {
+    const constraints: QueryConstraint[] = includeInactive
+      ? [limit(100)]
+      : [where('isActive', '==', true), limit(100)];
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuestionType, 'id'>) }))
+      .sort((a, b) => (a.orderIndex ?? 100) - (b.orderIndex ?? 100) || a.label.localeCompare(b.label));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveQuestionType(
+  adminUid: string,
+  input: QuestionTypeConfigInput
+): Promise<string> {
+  const cleanKey = slugifyQuestionTypeKey(input.key || input.label);
+  if (!isValidQuestionTypeKey(cleanKey)) {
+    throw new Error('Type key must be 2–40 lowercase letters, numbers, or underscores.');
+  }
+  const path = `questionTypes/${cleanKey}`;
+  const ref = doc(db, 'questionTypes', cleanKey);
+  try {
+    const existing = await getDoc(ref);
+    const payload = {
+      label: input.label.trim().slice(0, 80) || cleanKey,
+      labelUr: (input.labelUr || '').trim().slice(0, 120),
+      short: (input.short || input.label).trim().slice(0, 40) || cleanKey,
+      paperHeading: (input.paperHeading || '').trim().slice(0, 300),
+      paperHeadingUr: (input.paperHeadingUr || '').trim().slice(0, 300),
+      languageScope: input.languageScope,
+      subjectKeywords: (input.subjectKeywords || '').trim().slice(0, 200),
+      defaultMarks: Math.min(100, Math.max(0.5, Number(input.defaultMarks) || 1)),
+      orderIndex: Math.min(999, Math.max(0, Number(input.orderIndex) || 10)),
+      isActive: Boolean(input.isActive),
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        key: cleanKey,
+        ...payload,
+        createdBy: adminUid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return cleanKey;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteQuestionType(typeId: string): Promise<void> {
+  const path = `questionTypes/${typeId}`;
+  try {
+    await deleteDoc(doc(db, 'questionTypes', typeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

@@ -50,8 +50,41 @@ export async function handler(event) {
 
   const rawBase64 = typeof body?.imageBase64 === 'string' ? body.imageBase64.trim() : '';
   const mimeType = typeof body?.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
-  const typeHint = typeof body?.typeHint === 'string' ? body.typeHint.trim() : 'auto';
+  const typeHintRaw = typeof body?.typeHint === 'string' ? body.typeHint.trim().toLowerCase() : 'auto';
+  const typeHint = /^[a-z0-9_]{2,40}$/.test(typeHintRaw) ? typeHintRaw : 'auto';
   const languageHint = typeof body?.languageHint === 'string' ? body.languageHint.trim() : 'auto';
+
+  const defaultTypeCatalog = [
+    { key: 'mcq', label: 'MCQs (Objective)', defaultMarks: 1 },
+    { key: 'short', label: 'Short Questions', defaultMarks: 2 },
+    { key: 'long', label: 'Long Questions', defaultMarks: 5 },
+    { key: 'grammar_en', label: 'English Grammar', defaultMarks: 2 },
+    { key: 'grammar_ur', label: 'Urdu Grammar', defaultMarks: 2 },
+  ];
+  const allowedTypesMap = new Map();
+  defaultTypeCatalog.forEach((t) => allowedTypesMap.set(t.key, t));
+
+  if (Array.isArray(body?.availableTypes)) {
+    body.availableTypes.slice(0, 30).forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const key = String(entry.key || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '_')
+        .slice(0, 40);
+      if (!/^[a-z0-9_]{2,40}$/.test(key)) return;
+      const label = String(entry.label || key).trim().slice(0, 80) || key;
+      const dm = Number(entry.defaultMarks);
+      allowedTypesMap.set(key, {
+        key,
+        label,
+        defaultMarks: Number.isFinite(dm) && dm >= 0.5 && dm <= 100 ? dm : 2,
+      });
+    });
+  }
+  if (typeHint !== 'auto' && !allowedTypesMap.has(typeHint)) {
+    allowedTypesMap.set(typeHint, { key: typeHint, label: typeHint, defaultMarks: 2 });
+  }
 
   if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
     return jsonResponse(400, { error: 'Unsupported image format. Upload JPG, PNG, or WebP.' });
@@ -63,6 +96,9 @@ export async function handler(event) {
   }
 
   const cleanBase64 = rawBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+  const typeCatalogSummary = Array.from(allowedTypesMap.values())
+    .map((t) => `"${t.key}" (${t.label})`)
+    .join(', ');
 
   const geminiClient = new GoogleGenAI({
     apiKey,
@@ -70,21 +106,24 @@ export async function handler(event) {
   });
 
   const systemInstruction = [
-    'You are an expert OCR and exam-paper extraction assistant for Pakistani schools and academies (Matric/BISE/O-Level/FSc).',
-    'Extract EVERY visible question, MCQ, short question, long question, and English/Urdu grammar item accurately from the provided image.',
-    'Preserve Urdu script verbatim in Nastaliq/Unicode inside questionTextUr (never romanize Urdu).',
+    'You are an expert OCR and exam-paper extraction assistant for Pakistani schools and academies (Matric/BISE/O-Level/FSc/Tarjuma-tul-Quran).',
+    'Extract EVERY visible question, MCQ, short question, long question, grammar item, vocabulary word-meaning pair, Quranic Ayat, Khulasa/summary prompt, story, letter, application, or essay prompt accurately from the provided image.',
+    'Preserve Urdu and Arabic script verbatim in Nastaliq/Unicode inside questionTextUr (never romanize Urdu/Arabic).',
     'Preserve English text verbatim inside questionText.',
-    'If a question is bilingual (both English and Urdu printed), include both fields and set language to "bilingual".',
-    'If a question is only Urdu, set language to "ur" and put the Urdu text in questionTextUr (leave questionText empty or matching).',
-    'If a question is only English, set language to "en" and put the English text in questionText.',
+    'If an item is bilingual (both English and Urdu printed), include both fields and set language to "bilingual".',
+    'If an item is only Urdu or Arabic, set language to "ur" and put the Urdu/Arabic text in questionTextUr (leave questionText empty or matching).',
+    'If an item is only English, set language to "en" and put the English text in questionText.',
+    'CRITICAL FOR WORDS / MEANINGS (الفاظ معنی / Vocabulary / Glossary): When extracting word-meaning pairs, extract each word as its own item; put ONLY the Word inside questionText (and/or questionTextUr for Urdu/Arabic words) and NEVER include the meaning in questionText/questionTextUr; put the Meaning/Translation inside answerText so students only see the words on the paper while the meanings stay in the Answer Key.',
+    'CRITICAL FOR QURANIC AYATS / TASHREEH / KHULASA / STORY / LETTER / ESSAY: Put the exact Ayat or stanza/topic prompt in questionTextUr/questionText and put any translation, reference, or summary key points in answerText.',
     'For MCQs: extract exactly 4 options into options[] (clean without "(A)/(B)" prefixes), and set correctOptionIndex (0-3) if an answer is highlighted, ticked, or listed; otherwise use 0.',
-    'Set type accurately: "mcq", "short", "long", "grammar_en", or "grammar_ur".',
-    'Suggest realistic Pakistani board marks: 1 for MCQ, 2 for short/grammar, 5 for long (unless explicit marks are printed in the image).',
+    `Set "type" to one of these exact keys: ${typeCatalogSummary}.`,
+    'If a specific Type focus hint (other than "auto") is given and matches the image content, use that exact key for extracted items.',
+    'Suggest realistic Pakistani board marks (e.g. 1 for MCQ or Words/Meanings, 2 for short/grammar, 5 for long/khulasa/ayats unless explicit marks are printed).',
     'Suggest difficulty: "easy", "medium", or "hard".',
-    'If no questions are legible, return an empty array.',
+    'If no items are legible, return an empty array.',
   ].join(' ');
 
-  const userPrompt = `Extract all exam questions from this image. Type focus hint: ${typeHint}. Language hint: ${languageHint}.`;
+  const userPrompt = `Extract all exam items from this image. Type focus hint: ${typeHint}. Language hint: ${languageHint}. Allowed type keys: ${Array.from(allowedTypesMap.keys()).join(', ')}.`;
 
   try {
     const interaction = await geminiClient.interactions.create({
@@ -111,10 +150,7 @@ export async function handler(event) {
           items: {
             type: 'object',
             properties: {
-              type: {
-                type: 'string',
-                enum: ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'],
-              },
+              type: { type: 'string' },
               language: {
                 type: 'string',
                 enum: ['en', 'ur', 'bilingual'],
@@ -141,14 +177,19 @@ export async function handler(event) {
 
     const parsed = parseJsonArraySafe(interaction.output_text);
 
-    const validTypes = new Set(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur']);
     const validLangs = new Set(['en', 'ur', 'bilingual']);
     const validDiffs = new Set(['easy', 'medium', 'hard']);
 
     const normalized = parsed
       .slice(0, 60)
       .map((item) => {
-        const type = validTypes.has(String(item.type)) ? String(item.type) : 'short';
+        const cleanedCandidate = String(item.type || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_]+/g, '_')
+          .slice(0, 40);
+        const fallbackType = typeHint !== 'auto' ? typeHint : 'short';
+        const type = allowedTypesMap.has(cleanedCandidate) ? cleanedCandidate : fallbackType;
         const language = validLangs.has(String(item.language)) ? String(item.language) : 'en';
         const difficulty = validDiffs.has(String(item.difficulty)) ? String(item.difficulty) : 'medium';
         const questionText = String(item.questionText || '').trim().slice(0, 2000);
@@ -162,14 +203,11 @@ export async function handler(event) {
           type === 'mcq' ? Math.min(3, Math.max(0, Number(item.correctOptionIndex) || 0)) : undefined;
         const answerText = String(item.answerText || '').trim().slice(0, 4000);
         const rawMarks = Number(item.marks);
+        const suggestedDefault = allowedTypesMap.get(type)?.defaultMarks ?? 2;
         const marks =
           Number.isFinite(rawMarks) && rawMarks >= 0.5 && rawMarks <= 100
             ? rawMarks
-            : type === 'mcq'
-            ? 1
-            : type === 'long'
-            ? 5
-            : 2;
+            : suggestedDefault;
 
         return {
           type,

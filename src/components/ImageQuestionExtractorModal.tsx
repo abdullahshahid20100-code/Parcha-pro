@@ -1,16 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { compressOcrPhoto } from '../lib/imageUtils.ts';
 import type { QuestionInput } from '../lib/dataService.ts';
 import {
-  QUESTION_TYPE_LABELS,
-  type AcademicClass,
-  type Chapter,
-  type DifficultyLevel,
-  type LanguageMode,
-  type QuestionType,
-  type QuestionVisibility,
-  type Subject,
+  DEFAULT_QUESTION_TYPES,
+  filterTypesForSubject,
+  isUrduType,
+  isWordsMeaningType,
+} from '../lib/questionTypes.ts';
+import type {
+  AcademicClass,
+  Chapter,
+  CustomQuestionType,
+  DifficultyLevel,
+  LanguageMode,
+  QuestionType,
+  QuestionVisibility,
+  Subject,
 } from '../types/index.ts';
 
 interface ExtractedDraft {
@@ -34,6 +40,7 @@ interface ImageQuestionExtractorModalProps {
   classes: AcademicClass[];
   subjects: Subject[];
   chapters: Chapter[];
+  questionTypes?: CustomQuestionType[];
   defaultClassId?: string;
   defaultSubjectId?: string;
   defaultChapterId?: string;
@@ -51,6 +58,7 @@ export function ImageQuestionExtractorModal({
   classes,
   subjects,
   chapters,
+  questionTypes,
   defaultClassId = '',
   defaultSubjectId = '',
   defaultChapterId = '',
@@ -75,6 +83,26 @@ export function ImageQuestionExtractorModal({
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState<ExtractedDraft[]>([]);
+
+  const resolvedTypes = useMemo(
+    () => (questionTypes && questionTypes.length > 0 ? questionTypes : DEFAULT_QUESTION_TYPES),
+    [questionTypes]
+  );
+
+  const selectedSubjectObj = useMemo(
+    () => subjects.find((s) => s.id === subjectId) || null,
+    [subjects, subjectId]
+  );
+
+  const subjectScopedTypes = useMemo(
+    () =>
+      filterTypesForSubject(
+        resolvedTypes,
+        selectedSubjectObj,
+        drafts.map((d) => d.type)
+      ),
+    [resolvedTypes, selectedSubjectObj, drafts]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -135,10 +163,21 @@ export function ImageQuestionExtractorModal({
     setError('');
     setExtracting(true);
     try {
+      const availableTypesPayload = subjectScopedTypes.map((t) => ({
+        key: t.key,
+        label: t.label,
+        defaultMarks: t.defaultMarks,
+      }));
       const res = await fetch('/api/extract-questions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, mimeType, typeHint, languageHint }),
+        body: JSON.stringify({
+          imageBase64,
+          mimeType,
+          typeHint,
+          languageHint,
+          availableTypes: availableTypesPayload,
+        }),
       });
       const contentType = res.headers.get('content-type') || '';
       const isJson = contentType.includes('application/json');
@@ -412,11 +451,11 @@ export function ImageQuestionExtractorModal({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     <option value="auto">Auto-detect all</option>
-                    <option value="mcq">MCQs only</option>
-                    <option value="short">Short Questions</option>
-                    <option value="long">Long Questions</option>
-                    <option value="grammar_en">English Grammar</option>
-                    <option value="grammar_ur">Urdu Grammar</option>
+                    {subjectScopedTypes.map((t) => (
+                      <option key={t.key} value={t.key}>
+                        {t.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -478,9 +517,15 @@ export function ImageQuestionExtractorModal({
                   </>
                 )}
               </button>
-              <p className="text-[11px] text-slate-500">
-                Review every detected question below before saving — you can fix wording, Urdu text, MCQ options, or marks.
-              </p>
+              <div className="rounded-md bg-emerald-50/70 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-950 space-y-1">
+                <p className="font-semibold">How Scan works (Words/Meanings, Ayats &amp; Grammar):</p>
+                <p>
+                  • <strong>Words / Meanings (الفاظ معنی):</strong> Select <em>Words / Meanings</em> above (add it once in Admin → Types if needed). Scanner puts only the <strong>Word</strong> in Question and saves the <strong>Meaning</strong> in Answer Key automatically.
+                </p>
+                <p>
+                  • <strong>Ayats / Khulasa / Story / Letter:</strong> Pick the matching type in <em>Question Focus</em>, upload a crisp photo, then review &amp; edit below before saving.
+                </p>
+              </div>
             </div>
           </div>
 
@@ -505,7 +550,8 @@ export function ImageQuestionExtractorModal({
 
               <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
                 {drafts.map((d) => {
-                  const isUrdu = d.language === 'ur' || d.type === 'grammar_ur';
+                  const isUrdu = d.language === 'ur' || isUrduType(resolvedTypes, d.type);
+                  const isWordPair = isWordsMeaningType(d.type);
                   return (
                     <div key={d.uid} className={`p-4 space-y-3 ${d.selected ? 'bg-white' : 'bg-slate-50/70 opacity-75'}`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -527,9 +573,9 @@ export function ImageQuestionExtractorModal({
                             }
                             className="px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                           >
-                            {(Object.keys(QUESTION_TYPE_LABELS) as QuestionType[]).map((k) => (
-                              <option key={k} value={k}>
-                                {QUESTION_TYPE_LABELS[k].short}
+                            {subjectScopedTypes.map((t) => (
+                              <option key={t.key} value={t.key}>
+                                {t.short}
                               </option>
                             ))}
                           </select>
@@ -586,7 +632,7 @@ export function ImageQuestionExtractorModal({
                         />
                       )}
 
-                      {d.type === 'mcq' && (
+                      {d.type === 'mcq' ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {d.options.map((opt, optIdx) => (
                             <div key={optIdx} className="flex items-center gap-1.5">
@@ -617,6 +663,30 @@ export function ImageQuestionExtractorModal({
                               />
                             </div>
                           ))}
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                            {isWordPair
+                              ? 'Meaning / Translation (saved to Answer Key only)'
+                              : 'Answer Key / Translation (optional)'}
+                          </label>
+                          <input
+                            type="text"
+                            dir={isUrdu ? 'rtl' : 'ltr'}
+                            value={d.answerText}
+                            onChange={(e) => updateDraft(d.uid, { answerText: e.target.value })}
+                            placeholder={
+                              isWordPair
+                                ? isUrdu
+                                  ? 'لفظ کے معنی یہاں درج کریں...'
+                                  : 'Meaning of word...'
+                                : 'Answer / translation...'
+                            }
+                            className={`w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D] ${
+                              isUrdu ? 'font-urdu text-right text-sm' : ''
+                            }`}
+                          />
                         </div>
                       )}
                     </div>

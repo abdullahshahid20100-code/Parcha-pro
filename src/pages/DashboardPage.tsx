@@ -51,16 +51,16 @@ import {
   toSnapshot,
   type AutoGenerateCounts,
 } from '../lib/paperGenerator.ts';
-import {
-  QUESTION_TYPE_LABELS,
-  type AcademicClass,
-  type Chapter,
-  type LanguageMode,
-  type PaperQuestionSnapshot,
-  type Question,
-  type QuestionType,
-  type SectionAttemptCounts,
-  type Subject,
+import { filterTypesForSubject, getQuestionTypeMeta } from '../lib/questionTypes.ts';
+import type {
+  AcademicClass,
+  Chapter,
+  LanguageMode,
+  PaperQuestionSnapshot,
+  Question,
+  QuestionType,
+  SectionAttemptCounts,
+  Subject,
 } from '../types/index.ts';
 
 type WorkspaceTab = 'builder' | 'preview';
@@ -77,6 +77,7 @@ export function DashboardPage() {
     planStatus,
     isPro,
     quota,
+    questionTypes,
     recordPaperGeneration,
     refreshUser,
   } = useAuth();
@@ -110,10 +111,8 @@ export function DashboardPage() {
     mcq: 5,
     short: 6,
     long: 2,
-    grammar_en: 0,
-    grammar_ur: 0,
   });
-  const [sectionTargetMarks, setSectionTargetMarks] = useState<Partial<Record<QuestionType, string>>>({});
+  const [sectionTargetMarks, setSectionTargetMarks] = useState<Partial<Record<string, string>>>({});
 
   // Selected paper questions + history of previously generated IDs (non-repeat)
   const [selectedQuestions, setSelectedQuestions] = useState<PaperQuestionSnapshot[]>([]);
@@ -273,7 +272,11 @@ export function DashboardPage() {
   );
 
   const selectedClassName = classes.find((c) => c.id === selectedClassId)?.name || '';
-  const selectedSubjectName = subjects.find((s) => s.id === selectedSubjectId)?.name || '';
+  const selectedSubjectObj = useMemo(
+    () => subjects.find((s) => s.id === selectedSubjectId) || null,
+    [subjects, selectedSubjectId]
+  );
+  const selectedSubjectName = selectedSubjectObj?.name || '';
   const selectedChapterNames = useMemo(
     () =>
       selectedChapterIds
@@ -282,20 +285,35 @@ export function DashboardPage() {
     [selectedChapterIds, chapters]
   );
 
+  const extraPresentTypes = useMemo(() => {
+    const set = new Set<QuestionType>();
+    questionPool.forEach((q) => set.add(q.type));
+    selectedQuestions.forEach((q) => set.add(q.type));
+    return Array.from(set);
+  }, [questionPool, selectedQuestions]);
+
+  const activeSubjectTypes = useMemo(
+    () => filterTypesForSubject(questionTypes, selectedSubjectObj, extraPresentTypes),
+    [questionTypes, selectedSubjectObj, extraPresentTypes]
+  );
+
+  useEffect(() => {
+    if (
+      bankTypeFilter !== 'all' &&
+      !activeSubjectTypes.some((t) => t.key === bankTypeFilter)
+    ) {
+      setBankTypeFilter('all');
+    }
+  }, [bankTypeFilter, activeSubjectTypes]);
+
   const computedMarks = useMemo(
     () => computeTotalMarks(selectedQuestions, attemptCounts),
     [selectedQuestions, attemptCounts]
   );
   const selectedCountsByType = useMemo(() => {
-    const map: Record<QuestionType, number> = {
-      mcq: 0,
-      short: 0,
-      long: 0,
-      grammar_en: 0,
-      grammar_ur: 0,
-    };
+    const map: Record<string, number> = {};
     selectedQuestions.forEach((q) => {
-      map[q.type] += 1;
+      map[q.type] = (map[q.type] || 0) + 1;
     });
     return map;
   }, [selectedQuestions]);
@@ -308,12 +326,14 @@ export function DashboardPage() {
     setSelectedClassId(nextClassId);
     setSelectedSubjectId('');
     setSelectedChapterIds([]);
+    setBankTypeFilter('all');
     setNotice(null);
   };
 
   const handleSubjectChange = (nextSubjectId: string) => {
     setSelectedSubjectId(nextSubjectId);
     setSelectedChapterIds([]);
+    setBankTypeFilter('all');
     const subj = subjects.find((s) => s.id === nextSubjectId);
     if (subj) setLanguage(subj.language);
     setNotice(null);
@@ -345,8 +365,15 @@ export function DashboardPage() {
       return;
     }
 
-    const totalRequested =
-      counts.mcq + counts.short + counts.long + counts.grammar_en + counts.grammar_ur;
+    const scopedCounts: AutoGenerateCounts = {};
+    let totalRequested = 0;
+    activeSubjectTypes.forEach((t) => {
+      const qty = Math.max(0, Math.floor(counts[t.key] || 0));
+      if (qty > 0) {
+        scopedCounts[t.key] = qty;
+        totalRequested += qty;
+      }
+    });
     if (totalRequested === 0) {
       setNotice({ tone: 'error', text: 'Enter at least 1 question count to auto-generate a paper.' });
       return;
@@ -372,7 +399,13 @@ export function DashboardPage() {
         ...selectedQuestions.map((q) => q.id),
       ]);
 
-      const result = autoGeneratePaperQuestions(questionPool, counts, excludeSet);
+      const orderedTypeKeys = activeSubjectTypes.map((t) => t.key);
+      const result = autoGeneratePaperQuestions(
+        questionPool,
+        scopedCounts,
+        excludeSet,
+        orderedTypeKeys
+      );
       if (result.questions.length === 0) {
         setNotice({ tone: 'error', text: 'No questions matched the requested section types.' });
         return;
@@ -380,7 +413,7 @@ export function DashboardPage() {
 
       // Auto-derive "Any X" choice count per section whenever user provided a target section marks value
       const autoAttempts: SectionAttemptCounts = {};
-      (['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).forEach((t) => {
+      Array.from(new Set(result.questions.map((q) => q.type))).forEach((t) => {
         const rawTarget = Number(sectionTargetMarks[t]);
         if (!Number.isFinite(rawTarget) || rawTarget <= 0) return;
         const secItems = result.questions.filter((q) => q.type === t);
@@ -420,7 +453,7 @@ export function DashboardPage() {
         );
       }
 
-      // Persist paper generation usage count for Free (5/30d) and Basic (60/month) limits
+      // Persist paper generation usage count for Free (5/day for 30d) and Basic (60/month) limits
       void recordPaperGeneration();
 
       const parts: string[] = [`Generated ${result.questions.length} fresh questions.`];
@@ -434,7 +467,10 @@ export function DashboardPage() {
       }
       if (result.shortfalls.length > 0) {
         const detail = result.shortfalls
-          .map((s) => `${QUESTION_TYPE_LABELS[s.type].short}: ${s.available}/${s.requested}`)
+          .map(
+            (s) =>
+              `${getQuestionTypeMeta(questionTypes, s.type).short}: ${s.available}/${s.requested}`
+          )
           .join(', ');
         parts.push(`Bank shortfall (${detail}).`);
       }
@@ -469,9 +505,10 @@ export function DashboardPage() {
       (q) => q.type === current.type && q.id !== current.id && !selectedIdsSet.has(q.id)
     );
     if (candidates.length === 0) {
+      const typeShort = getQuestionTypeMeta(questionTypes, current.type).short;
       setNotice({
         tone: 'info',
-        text: `No other unused ${QUESTION_TYPE_LABELS[current.type].short} question is available in the current chapter selection.`,
+        text: `No other unused ${typeShort} question is available in the current chapter selection.`,
       });
       return;
     }
@@ -622,6 +659,7 @@ export function DashboardPage() {
       examDate,
       totalMarks: computedMarks || targetTotalMarks,
       questions: selectedQuestions,
+      questionTypes,
     });
     return buildWhatsAppShareUrl(text);
   }, [
@@ -633,6 +671,7 @@ export function DashboardPage() {
     computedMarks,
     targetTotalMarks,
     selectedQuestions,
+    questionTypes,
   ]);
 
   const handleDownloadPaperPdf = async () => {
@@ -759,15 +798,9 @@ export function DashboardPage() {
   }, [questionPool, bankTypeFilter, bankSearch]);
 
   const poolCountsByType = useMemo(() => {
-    const map: Record<QuestionType, number> = {
-      mcq: 0,
-      short: 0,
-      long: 0,
-      grammar_en: 0,
-      grammar_ur: 0,
-    };
+    const map: Record<string, number> = {};
     questionPool.forEach((q) => {
-      map[q.type] += 1;
+      map[q.type] = (map[q.type] || 0) + 1;
     });
     return map;
   }, [questionPool]);
@@ -1068,6 +1101,7 @@ export function DashboardPage() {
             includeAnswerKey={includeAnswerKey}
             questions={selectedQuestions}
             attemptCounts={attemptCounts}
+            questionTypes={questionTypes}
             hideAppBranding={isPro}
             editMode={isPro && previewEditMode}
             onUpdateMeta={handleUpdateMeta}
@@ -1342,21 +1376,25 @@ export function DashboardPage() {
 
                 {/* Auto Generate Bar */}
                 <div className="pt-4 border-t border-slate-200 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 flex-1">
-                    {(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).map(
-                      (typeKey) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3 flex-1">
+                    {activeSubjectTypes.map((typeMeta) => {
+                      const typeKey = typeMeta.key;
+                      return (
                         <div key={typeKey} className="space-y-1.5">
-                          <label className="block text-[11px] font-medium text-slate-700 truncate">
-                            {QUESTION_TYPE_LABELS[typeKey].short}{' '}
+                          <label
+                            className="block text-[11px] font-medium text-slate-700 truncate"
+                            title={typeMeta.label}
+                          >
+                            {typeMeta.short}{' '}
                             <span className="text-slate-400 tabular-nums">
-                              ({poolCountsByType[typeKey]})
+                              ({poolCountsByType[typeKey] || 0})
                             </span>
                           </label>
                           <div className="grid grid-cols-2 gap-1.5">
                             <input
                               type="number"
                               min={0}
-                              value={counts[typeKey]}
+                              value={counts[typeKey] ?? 0}
                               onChange={(e) =>
                                 setCounts((prev) => ({
                                   ...prev,
@@ -1365,7 +1403,7 @@ export function DashboardPage() {
                               }
                               placeholder="Qty"
                               title="How many questions to print (no limit)"
-                              aria-label={`${QUESTION_TYPE_LABELS[typeKey].short} question count`}
+                              aria-label={`${typeMeta.short} question count`}
                               className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
                             />
                             <input
@@ -1381,13 +1419,13 @@ export function DashboardPage() {
                               }
                               placeholder="Marks"
                               title="Optional section marks (auto-sets Any X choice)"
-                              aria-label={`${QUESTION_TYPE_LABELS[typeKey].short} target marks`}
+                              aria-label={`${typeMeta.short} target marks`}
                               className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#14532D]"
                             />
                           </div>
                         </div>
-                      )
-                    )}
+                      );
+                    })}
                   </div>
 
                   <button
@@ -1451,17 +1489,16 @@ export function DashboardPage() {
             </div>
 
             {selectedQuestions.length > 0 &&
-              (['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[]).some(
-                (t) => selectedCountsByType[t] >= 1
-              ) && (
+              activeSubjectTypes.some((t) => (selectedCountsByType[t.key] || 0) >= 1) && (
                 <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 space-y-2.5">
                   <p className="text-[11px] font-semibold text-slate-700">
                     Section Marks &amp; Choice Calculator — type section <strong>Marks</strong> (e.g. 10 for Short) and <strong>Any X</strong> sets automatically, or type any number directly (no limit).
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {(['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'] as QuestionType[])
-                      .filter((t) => selectedCountsByType[t] >= 1)
-                      .map((typeKey) => {
+                    {activeSubjectTypes
+                      .filter((t) => (selectedCountsByType[t.key] || 0) >= 1)
+                      .map((typeMeta) => {
+                        const typeKey = typeMeta.key;
                         const secItems = selectedQuestions.filter((q) => q.type === typeKey);
                         const totalInSec = secItems.length;
                         const perMark = Number(secItems[0]?.marks) || 1;
@@ -1483,10 +1520,10 @@ export function DashboardPage() {
                             className="bg-white border border-slate-300 rounded-md px-3 py-2 space-y-1.5 text-xs"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-slate-900">
-                                {QUESTION_TYPE_LABELS[typeKey].short} ({totalInSec})
+                              <span className="font-semibold text-slate-900 truncate">
+                                {typeMeta.short} ({totalInSec})
                               </span>
-                              <span className="text-[11px] font-semibold text-[#14532D] tabular-nums">
+                              <span className="text-[11px] font-semibold text-[#14532D] tabular-nums shrink-0">
                                 {currentAttempt ? `Any ${currentAttempt}` : `All ${totalInSec}`} · {sectionMarksNow}m
                               </span>
                             </div>
@@ -1579,7 +1616,7 @@ export function DashboardPage() {
                       </span>
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="text-xs text-slate-500">
-                          {QUESTION_TYPE_LABELS[q.type].label}
+                          {getQuestionTypeMeta(questionTypes, q.type).label}
                           <span aria-hidden="true"> · </span>
                           {q.language === 'ur' ? 'Urdu' : q.language === 'bilingual' ? 'Bilingual' : 'English'}
                         </div>
@@ -1698,16 +1735,10 @@ export function DashboardPage() {
 
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
-                {(
-                  [
-                    { k: 'all', label: 'All' },
-                    { k: 'mcq', label: 'MCQs' },
-                    { k: 'short', label: 'Short' },
-                    { k: 'long', label: 'Long' },
-                    { k: 'grammar_en', label: 'EN Grammar' },
-                    { k: 'grammar_ur', label: 'UR Grammar' },
-                  ] as const
-                ).map((tab) => (
+                {[
+                  { k: 'all' as const, label: 'All' },
+                  ...activeSubjectTypes.map((t) => ({ k: t.key, label: t.short })),
+                ].map((tab) => (
                   <button
                     key={tab.k}
                     type="button"
@@ -1768,7 +1799,7 @@ export function DashboardPage() {
                       />
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="text-xs text-slate-500">
-                          {QUESTION_TYPE_LABELS[q.type].short}
+                          {getQuestionTypeMeta(questionTypes, q.type).short}
                           {ch && (
                             <>
                               <span aria-hidden="true"> · </span>
@@ -1829,6 +1860,7 @@ export function DashboardPage() {
         classes={classes}
         subjects={subjects}
         chapters={chapters}
+        questionTypes={questionTypes}
         defaultClassId={selectedClassId}
         defaultSubjectId={selectedSubjectId}
         defaultChapterId={selectedChapterIds[0] || ''}
@@ -1844,6 +1876,7 @@ export function DashboardPage() {
         classes={classes}
         subjects={subjects}
         chapters={chapters}
+        questionTypes={questionTypes}
         defaultClassId={selectedClassId}
         defaultSubjectId={selectedSubjectId}
         defaultChapterId={selectedChapterIds[0] || ''}

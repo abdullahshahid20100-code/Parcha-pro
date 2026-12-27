@@ -1,14 +1,18 @@
 import { toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
-import {
-  QUESTION_TYPE_LABELS,
-  type PaperQuestionSnapshot,
-  type QuestionType,
-  type SchoolBranding,
+import type {
+  CustomQuestionType,
+  PaperQuestionSnapshot,
+  QuestionType,
+  SchoolBranding,
 } from '../types/index.ts';
+import {
+  DEFAULT_QUESTION_TYPES,
+  getQuestionTypeMeta,
+  isWordsMeaningType,
+} from './questionTypes.ts';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
-const SECTION_ORDER: QuestionType[] = ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'];
 
 export function buildPdfFilename(
   className: string,
@@ -103,9 +107,15 @@ export interface AnswerKeyShareMeta {
   examDate: string;
   totalMarks: number;
   questions: PaperQuestionSnapshot[];
+  questionTypes?: CustomQuestionType[];
 }
 
 export function formatAnswerKeyWhatsAppText(meta: AnswerKeyShareMeta): string {
+  const resolvedTypes =
+    meta.questionTypes && meta.questionTypes.length > 0
+      ? meta.questionTypes
+      : DEFAULT_QUESTION_TYPES;
+
   const lines: string[] = [];
   const displaySchoolName = meta.branding?.schoolName?.trim() || 'The Abdullah School System';
   lines.push(`*${displaySchoolName.toUpperCase()}*`);
@@ -119,10 +129,21 @@ export function formatAnswerKeyWhatsAppText(meta: AnswerKeyShareMeta): string {
   lines.push(subParts.join(' | '));
   lines.push('');
 
-  const grouped = SECTION_ORDER.map((type) => ({
-    type,
-    items: meta.questions.filter((q) => q.type === type),
-  })).filter((g) => g.items.length > 0);
+  const orderedTypes: QuestionType[] = resolvedTypes.map((t) => t.key);
+  const seenTypes = new Set<string>(orderedTypes);
+  for (const q of meta.questions) {
+    if (!seenTypes.has(q.type)) {
+      seenTypes.add(q.type);
+      orderedTypes.push(q.type);
+    }
+  }
+
+  const grouped = orderedTypes
+    .map((type) => ({
+      type,
+      items: meta.questions.filter((q) => q.type === type),
+    }))
+    .filter((g) => g.items.length > 0);
 
   let hasAnyAnswer = false;
 
@@ -138,13 +159,19 @@ export function formatAnswerKeyWhatsAppText(meta: AnswerKeyShareMeta): string {
     if (answered.length === 0) continue;
     hasAnyAnswer = true;
 
-    lines.push(`*${QUESTION_TYPE_LABELS[group.type].label}:*`);
+    const typeMeta = getQuestionTypeMeta(resolvedTypes, group.type);
+    lines.push(`*${typeMeta.label}:*`);
     if (group.type === 'mcq') {
       const pairs = answered.map(
         ({ q, idx }) => `${idx}. (${OPTION_LETTERS[q.correctOptionIndex ?? 0] || 'A'})`
       );
       for (let i = 0; i < pairs.length; i += 5) {
         lines.push(pairs.slice(i, i + 5).join('   '));
+      }
+    } else if (isWordsMeaningType(group.type)) {
+      for (const { q, idx } of answered) {
+        const word = (q.questionTextUr || q.questionText || '').trim();
+        lines.push(`${idx}. ${word} — ${(q.answerText || '').trim()}`);
       }
     } else {
       for (const { q, idx } of answered) {

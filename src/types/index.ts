@@ -6,7 +6,30 @@ export type UserPlan = 'free' | 'basic' | 'premium';
 
 export type LanguageMode = 'en' | 'ur' | 'bilingual';
 
-export type QuestionType = 'mcq' | 'short' | 'long' | 'grammar_en' | 'grammar_ur';
+export type BuiltinQuestionType = 'mcq' | 'short' | 'long' | 'grammar_en' | 'grammar_ur';
+
+export type QuestionType = BuiltinQuestionType | (string & {});
+
+export type TypeLanguageScope = 'all' | 'en' | 'ur';
+
+export interface CustomQuestionType {
+  id: string;
+  key: string;
+  label: string;
+  labelUr?: string;
+  short: string;
+  paperHeading?: string;
+  paperHeadingUr?: string;
+  languageScope: TypeLanguageScope;
+  subjectKeywords?: string;
+  defaultMarks: number;
+  orderIndex: number;
+  isActive: boolean;
+  isBuiltin?: boolean;
+  createdBy?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
 
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
 
@@ -148,7 +171,7 @@ export interface SavedPaper {
   updatedAt?: Timestamp;
 }
 
-export const QUESTION_TYPE_LABELS: Record<QuestionType, { label: string; labelUr: string; short: string }> = {
+export const QUESTION_TYPE_LABELS: Record<string, { label: string; labelUr: string; short: string }> = {
   mcq: { label: 'MCQs (Objective)', labelUr: 'معروضی سوالات', short: 'MCQ' },
   short: { label: 'Short Questions', labelUr: 'مختصر سوالات', short: 'Short' },
   long: { label: 'Long Questions', labelUr: 'تفصیلی سوالات', short: 'Long' },

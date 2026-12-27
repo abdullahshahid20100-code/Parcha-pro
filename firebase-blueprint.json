@@ -102,7 +102,7 @@
         "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "chapterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["mcq", "short", "long", "grammar_en", "grammar_ur"] },
+        "type": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9_]+$" },
         "language": { "type": "string", "enum": ["en", "ur", "bilingual"] },
         "questionText": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "questionTextUr": { "type": "string", "maxLength": 2000 },
@@ -160,7 +160,7 @@
     },
     "UserUsage": {
       "title": "UserUsage",
-      "description": "Server-guarded paper generation counters enforcing Free (5/30 days) and Basic (60/month) limits.",
+      "description": "Server-guarded paper generation counters enforcing Free (5/day for 30 days) and Basic (60/month) limits.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -184,6 +184,28 @@
         "lastActiveAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "deviceId", "label", "lastActiveAt"]
+    },
+    "QuestionTypeConfig": {
+      "title": "QuestionTypeConfig",
+      "description": "Admin-configurable question type / paper section with custom paper headings and language/subject scoping.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9_]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "labelUr": { "type": "string", "maxLength": 120 },
+        "short": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "paperHeading": { "type": "string", "maxLength": 300 },
+        "paperHeadingUr": { "type": "string", "maxLength": 300 },
+        "languageScope": { "type": "string", "enum": ["all", "en", "ur"] },
+        "subjectKeywords": { "type": "string", "maxLength": 200 },
+        "defaultMarks": { "type": "number" },
+        "orderIndex": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "label", "short", "languageScope", "defaultMarks", "orderIndex", "isActive", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -234,6 +256,10 @@
     "/chapterRotation/{rotationId}": {
       "schema": { "$ref": "#/entities/ChapterRotation" },
       "description": "Shared anti-repeat question rotation tracker per subject and chapter."
+    },
+    "/questionTypes/{typeId}": {
+      "schema": { "$ref": "#/entities/QuestionTypeConfig" },
+      "description": "Global question types and paper section statement configurations managed by admins."
     }
   }
 }

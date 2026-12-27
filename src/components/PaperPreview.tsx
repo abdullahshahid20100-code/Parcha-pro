@@ -9,13 +9,13 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react';
-import {
-  QUESTION_TYPE_LABELS,
-  type LanguageMode,
-  type PaperQuestionSnapshot,
-  type QuestionType,
-  type SchoolBranding,
-  type SectionAttemptCounts,
+import type {
+  CustomQuestionType,
+  LanguageMode,
+  PaperQuestionSnapshot,
+  QuestionType,
+  SchoolBranding,
+  SectionAttemptCounts,
 } from '../types/index.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
 import { computeSectionMarks } from '../lib/paperGenerator.ts';
@@ -25,6 +25,12 @@ import {
   formatAnswerKeyWhatsAppText,
   triggerBlobDownload,
 } from '../lib/pdfAndShare.ts';
+import {
+  DEFAULT_QUESTION_TYPES,
+  getQuestionTypeMeta,
+  isUrduType,
+  isWordsMeaningType,
+} from '../lib/questionTypes.ts';
 
 export interface PaperMetaPatch {
   title?: string;
@@ -46,6 +52,7 @@ export interface PaperPreviewProps {
   language: LanguageMode;
   includeAnswerKey: boolean;
   questions: PaperQuestionSnapshot[];
+  questionTypes?: CustomQuestionType[];
   attemptCounts?: SectionAttemptCounts;
   hideAppBranding?: boolean;
   editMode?: boolean;
@@ -63,7 +70,6 @@ export interface PaperPreviewHandle {
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const OPTION_LETTERS_UR = ['الف', 'ب', 'ج', 'د'];
-const SECTION_ORDER: QuestionType[] = ['mcq', 'short', 'long', 'grammar_en', 'grammar_ur'];
 
 // Exact A4 dimensions at 96dpi (210mm x 297mm)
 const A4_WIDTH = 794;
@@ -325,6 +331,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     language,
     includeAnswerKey,
     questions,
+    questionTypes,
     attemptCounts,
     hideAppBranding = false,
     editMode = false,
@@ -334,6 +341,10 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
   },
   ref
 ) {
+  const resolvedTypes = useMemo(
+    () => (questionTypes && questionTypes.length > 0 ? questionTypes : DEFAULT_QUESTION_TYPES),
+    [questionTypes]
+  );
   const isUrduPrimary = language === 'ur';
   const hasLogo = isValidLogoSrc(branding?.logoDataUrl);
   const printStamp = useMemo(() => formatPrintTimestamp(), []);
@@ -353,10 +364,20 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
   const grouped: GroupedSection[] = useMemo(() => {
     let secNum = 0;
     const indexed = questions.map((q, sourceIndex) => ({ q, sourceIndex }));
-    return SECTION_ORDER.map((type) => ({
-      type,
-      items: indexed.filter((entry) => entry.q.type === type),
-    }))
+    const orderedTypes: QuestionType[] = resolvedTypes.map((t) => t.key);
+    const seen = new Set<string>(orderedTypes);
+    for (const q of questions) {
+      if (!seen.has(q.type)) {
+        seen.add(q.type);
+        orderedTypes.push(q.type);
+      }
+    }
+
+    return orderedTypes
+      .map((type) => ({
+        type,
+        items: indexed.filter((entry) => entry.q.type === type),
+      }))
       .filter((g) => g.items.length > 0)
       .map((g) => {
         secNum += 1;
@@ -369,16 +390,17 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           g.items.map((e) => e.q),
           effectiveAttempt
         );
+        const allItemsUrdu = g.items.every(({ q }) => q.language === 'ur');
         return {
           type: g.type,
           sectionNumber: secNum,
           sectionMarks: marks,
           attemptCount: effectiveAttempt,
-          isUrduSection: g.type === 'grammar_ur' || isUrduPrimary,
+          isUrduSection: isUrduPrimary || isUrduType(resolvedTypes, g.type) || allItemsUrdu,
           items: g.items,
         };
       });
-  }, [questions, isUrduPrimary, attemptCounts]);
+  }, [questions, resolvedTypes, isUrduPrimary, attemptCounts]);
 
   const mcqItems = useMemo(
     () => grouped.find((g) => g.type === 'mcq')?.items || [],
@@ -441,18 +463,19 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             Boolean(q.answerText && q.answerText.trim())
         );
       if (answered.length === 0) continue;
+      const secMeta = getQuestionTypeMeta(resolvedTypes, group.type);
       list.push({
         key: `ans-sec-${group.type}`,
         kind: 'ans-section-header',
         type: group.type,
-        label: QUESTION_TYPE_LABELS[group.type].label,
+        label: secMeta.label,
       });
       if (group.type === 'mcq') {
         list.push({
           key: `ans-mcq-grid-${group.type}`,
           kind: 'ans-mcq-grid',
           type: group.type,
-          label: QUESTION_TYPE_LABELS[group.type].label,
+          label: secMeta.label,
           answeredMcqs: answered,
         });
       } else {
@@ -461,14 +484,14 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             key: `ans-item-${group.type}-${entry.q.id}-${entry.sourceIndex}`,
             kind: 'ans-item',
             type: group.type,
-            label: QUESTION_TYPE_LABELS[group.type].label,
+            label: secMeta.label,
             item: entry,
           });
         });
       }
     }
     return list;
-  }, [grouped]);
+  }, [grouped, resolvedTypes]);
 
   const hasAnswerKeyContent = answerBlocks.length > 0;
 
@@ -582,8 +605,9 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
         examDate,
         totalMarks,
         questions,
+        questionTypes: resolvedTypes,
       }),
-    [branding, title, className, subjectName, examDate, totalMarks, questions]
+    [branding, title, className, subjectName, examDate, totalMarks, questions, resolvedTypes]
   );
 
   const exportPaperSheets = useCallback(async (): Promise<Blob> => {
@@ -853,7 +877,13 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
 
     if (block.kind === 'section-header') {
       const { group } = block;
-      const meta = QUESTION_TYPE_LABELS[group.type];
+      const meta = getQuestionTypeMeta(resolvedTypes, group.type);
+      const headingEn = (meta.paperHeading || '').trim() || meta.label;
+      const headingUr = (meta.paperHeadingUr || '').trim() || meta.labelUr || meta.label;
+      const showBilingualUr =
+        language === 'bilingual' &&
+        Boolean(headingUr) &&
+        headingUr.trim().toLowerCase() !== headingEn.trim().toLowerCase();
       const effectiveCount = group.attemptCount ?? group.items.length;
       const subset = group.items.slice(0, effectiveCount);
       const perMark =
@@ -881,7 +911,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             >
               {group.isUrduSection ? (
                 <>
-                  سوال نمبر {group.sectionNumber}: {meta.labelUr}
+                  سوال نمبر {group.sectionNumber}: {headingUr}
                   {group.attemptCount && (
                     <span className="font-urdu font-semibold mr-2">
                       (کوئی سے {group.attemptCount} حل کریں)
@@ -890,13 +920,13 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
                 </>
               ) : (
                 <>
-                  Q{group.sectionNumber}. {meta.label}
+                  Q{group.sectionNumber}. {headingEn}
                   {group.attemptCount && (
                     <span className="font-bold ml-1.5">(Any {group.attemptCount})</span>
                   )}
-                  {language === 'bilingual' && (
+                  {showBilingualUr && (
                     <span className="font-urdu font-normal ml-2.5 text-[13px]" dir="rtl">
-                      ({meta.labelUr}
+                      ({headingUr}
                       {group.attemptCount ? ` - کوئی سے ${group.attemptCount}` : ''})
                     </span>
                   )}
@@ -914,7 +944,8 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     const q = block.question!;
     const sIdx = block.sourceIndex ?? -1;
     const idx = block.questionIndex ?? 0;
-    const qIsUrdu = q.language === 'ur' || block.group.type === 'grammar_ur';
+    const qIsUrdu = q.language === 'ur' || isUrduType(resolvedTypes, block.group.type);
+    const isWordItem = isWordsMeaningType(q.type);
     const showEnglish = q.language !== 'ur' && Boolean(q.questionText);
     const showUrdu =
       (q.language === 'ur' || q.language === 'bilingual') &&
@@ -930,26 +961,38 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           </span>
           <div className="flex-1 min-w-0 space-y-0.5">
             {showEnglish && (
-              <div>
+              <div className={isWordItem ? 'flex items-baseline justify-between gap-4' : ''}>
                 <InlineEditable
                   value={q.questionText}
                   editable={allowEdit && sIdx >= 0}
-                  multiline
+                  multiline={!isWordItem}
                   dir="ltr"
-                  className="text-black w-full"
+                  className={isWordItem ? 'text-black font-medium' : 'text-black w-full'}
                   onCommit={(next) => onUpdateQuestion?.(sIdx, { questionText: next })}
                 />
+                {isWordItem && (
+                  <span className="flex-1 border-b border-dotted border-black min-w-[120px] max-w-[260px]" />
+                )}
               </div>
             )}
 
             {showUrdu && (
-              <div dir="rtl" className="text-right">
+              <div
+                dir="rtl"
+                className={
+                  isWordItem
+                    ? 'flex items-baseline justify-between gap-4 text-right'
+                    : 'text-right'
+                }
+              >
                 <InlineEditable
                   value={q.questionTextUr || q.questionText}
                   editable={allowEdit && sIdx >= 0}
-                  multiline
+                  multiline={!isWordItem}
                   dir="rtl"
-                  className="font-urdu text-[14.5px] leading-[2.2] text-black w-full text-right"
+                  className={`font-urdu text-[14.5px] leading-[2.2] text-black text-right ${
+                    isWordItem ? 'font-medium' : 'w-full'
+                  }`}
                   onCommit={(next) =>
                     onUpdateQuestion?.(
                       sIdx,
@@ -959,6 +1002,9 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
                     )
                   }
                 />
+                {isWordItem && (
+                  <span className="flex-1 border-b border-dotted border-black min-w-[120px] max-w-[260px]" />
+                )}
               </div>
             )}
 
@@ -1058,7 +1104,9 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     }
 
     const entry = block.item!;
-    const isUrduAns = entry.q.language === 'ur' || entry.q.type === 'grammar_ur';
+    const isUrduAns = entry.q.language === 'ur' || isUrduType(resolvedTypes, entry.q.type);
+    const showWordPrefix = isWordsMeaningType(entry.q.type);
+    const wordLabel = entry.q.questionTextUr || entry.q.questionText || '';
     return (
       <div className="py-1.5 flex items-start gap-2 text-[12px] border-b border-dotted border-neutral-400 last:border-b-0">
         <span className="font-semibold tabular-nums shrink-0 w-6">{entry.idx}.</span>
@@ -1068,6 +1116,9 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
             isUrduAns ? 'font-urdu text-[14px] leading-[2.1] flex-1 text-right' : 'flex-1'
           }
         >
+          {showWordPrefix && wordLabel && (
+            <span className="font-bold mr-1.5 ml-1.5">{wordLabel} — </span>
+          )}
           <InlineEditable
             value={entry.q.answerText || ''}
             editable={allowEdit && entry.sourceIndex >= 0}

@@ -12,6 +12,7 @@ export interface PlanDefinition {
   maxDevices: number;
   totalTrialPapers?: number;
   trialDays?: number;
+  dailyPaperLimit?: number;
   monthlyPaperLimit?: number;
   removesBranding: boolean;
   proTools: boolean;
@@ -19,7 +20,8 @@ export interface PlanDefinition {
 }
 
 export const FREE_TRIAL_DAYS = 30;
-export const FREE_MAX_PAPERS = 5;
+export const FREE_DAILY_PAPERS = 5;
+export const FREE_MAX_PAPERS = FREE_DAILY_PAPERS;
 export const BASIC_MONTHLY_PAPERS = 60;
 export const PLAN_DURATION_DAYS = 30;
 export const PLAN_DURATION_MS = PLAN_DURATION_DAYS * 24 * 60 * 60 * 1000;
@@ -44,16 +46,16 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     priceRs: 0,
     priceLabel: 'Rs 0',
     periodLabel: '30 days only',
-    summary: 'Try ParchaPro with basic limits for your first 30 days.',
+    summary: '5 papers daily for 30 days. After 30 days, buy a plan to continue.',
     maxSchools: 1,
     maxDevices: FREE_MAX_DEVICES,
-    totalTrialPapers: FREE_MAX_PAPERS,
+    dailyPaperLimit: FREE_DAILY_PAPERS,
     trialDays: FREE_TRIAL_DAYS,
     removesBranding: false,
     proTools: false,
     features: [
-      'Up to 5 papers total (30 days only)',
-      'After 30 days, upgrade required',
+      '5 papers every day (for 30 days)',
+      'After 30 days, buy a plan to continue',
       '1 School per email account',
       '1 device (teacher) login',
       'ParchaPro watermark & footer included',
@@ -226,7 +228,7 @@ export function resolveUserPlan(
 
 export interface PaperQuotaStatus {
   allowed: boolean;
-  reason?: 'trial-expired' | 'free-limit' | 'monthly-limit';
+  reason?: 'trial-expired' | 'daily-limit' | 'free-limit' | 'monthly-limit';
   message?: string;
   usedLabel: string;
   remaining: number;
@@ -247,9 +249,10 @@ export function evaluatePaperQuota(
   profileCreatedAtMs: number | null,
   usage: UserUsage | null
 ): PaperQuotaStatus {
-  const totalGenerated = usage?.totalGenerated ?? 0;
   const monthKey = currentMonthKey();
   const monthlyCount = usage?.monthlyKey === monthKey ? (usage.monthlyCount ?? 0) : 0;
+  const todayKey = todayDateKey();
+  const dailyCount = usage?.dailyDate === todayKey ? (usage.dailyCount ?? 0) : 0;
 
   if (plan === 'premium') {
     return {
@@ -277,7 +280,7 @@ export function evaluatePaperQuota(
     };
   }
 
-  // Free plan: 30 days trial from account creation, max 5 papers total
+  // Free plan: 30 days trial from account creation, max 5 papers daily
   const startMs = profileCreatedAtMs ?? Date.now();
   const elapsedDays = Math.floor(Math.max(0, Date.now() - startMs) / (24 * 60 * 60 * 1000));
   const trialDaysLeft = Math.max(0, FREE_TRIAL_DAYS - elapsedDays);
@@ -289,24 +292,24 @@ export function evaluatePaperQuota(
       reason: 'trial-expired',
       trialExpired: true,
       trialDaysLeft: 0,
-      usedLabel: `Trial ended (${totalGenerated}/${FREE_MAX_PAPERS})`,
+      usedLabel: `Trial ended (${FREE_TRIAL_DAYS}d over)`,
       remaining: 0,
       message:
-        'Your 30-day Free plan has expired. Upgrade to Basic (Rs 300/month) or Premium (Rs 1,500/month) to generate papers again.',
+        'Your 30-day Free trial has ended. Paper generation is now locked. Please buy a plan (Basic Rs 300/month or Premium Rs 1,500/month) to continue generating papers.',
     };
   }
 
-  const remaining = Math.max(0, FREE_MAX_PAPERS - totalGenerated);
-  if (totalGenerated >= FREE_MAX_PAPERS) {
+  const remaining = Math.max(0, FREE_DAILY_PAPERS - dailyCount);
+  if (dailyCount >= FREE_DAILY_PAPERS) {
     return {
       allowed: false,
-      reason: 'free-limit',
+      reason: 'daily-limit',
       trialExpired: false,
       trialDaysLeft,
-      usedLabel: `${totalGenerated} / ${FREE_MAX_PAPERS} (${trialDaysLeft}d left)`,
+      usedLabel: `${dailyCount} / ${FREE_DAILY_PAPERS} today (${trialDaysLeft}d left)`,
       remaining: 0,
       message:
-        'Free plan limit reached (5 papers max). Upgrade to Basic (Rs 300/month for 60/month) or Premium (Rs 1,500/month unlimited).',
+        'Free plan daily limit reached (5 papers/day). You can generate 5 more papers tomorrow, or buy Basic (Rs 300/month for 60/month) or Premium (Rs 1,500/month unlimited).',
     };
   }
 
@@ -314,7 +317,7 @@ export function evaluatePaperQuota(
     allowed: true,
     trialExpired: false,
     trialDaysLeft,
-    usedLabel: `${totalGenerated} / ${FREE_MAX_PAPERS} (${trialDaysLeft}d left)`,
+    usedLabel: `${dailyCount} / ${FREE_DAILY_PAPERS} today (${trialDaysLeft}d left)`,
     remaining,
   };
 }
