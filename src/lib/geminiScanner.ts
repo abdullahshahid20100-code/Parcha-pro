@@ -1,7 +1,7 @@
 import type { DifficultyLevel, LanguageMode, QuestionType } from '../types/index.ts';
 
 export const GEMINI_API_KEY_STORAGE_KEY = 'parchapro_gemini_api_key';
-export const GEMINI_SCANNER_MODEL = 'gemini-2.5-flash';
+export const GEMINI_SCANNER_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_SCANNER_MODEL}:generateContent`;
 
 export interface AvailableTypeOption {
