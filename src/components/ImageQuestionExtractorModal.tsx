@@ -7,6 +7,7 @@ import {
   extractQuestionsFromImage,
   GEMINI_SCANNER_MODEL,
   getStoredGeminiApiKey,
+  MissingBrowserKeyError,
   resolveGeminiApiKey,
   saveGeminiApiKey,
   type GeminiKeySource,
@@ -135,7 +136,7 @@ export function ImageQuestionExtractorModal({
     setPreviewUrl('');
     setImageBase64('');
     const resolved = syncKeyState();
-    setShowKeyEditor(resolved.source === 'none');
+    setShowKeyEditor(false);
     setApiKeyDraft('');
     setShowKeyValue(false);
     const cId = defaultClassId || classes[0]?.id || '';
@@ -214,13 +215,6 @@ export function ImageQuestionExtractorModal({
       return;
     }
 
-    const resolved = syncKeyState();
-    if (resolved.source === 'none') {
-      setShowKeyEditor(true);
-      setError('Please enter and save your Gemini API key above before extracting questions.');
-      return;
-    }
-
     setError('');
     setKeyNotice('');
     setExtracting(true);
@@ -274,6 +268,9 @@ export function ImageQuestionExtractorModal({
         })
       );
     } catch (err) {
+      if (err instanceof MissingBrowserKeyError) {
+        setShowKeyEditor(true);
+      }
       setError(err instanceof Error ? err.message : 'Extraction failed. Please try again.');
     } finally {
       setExtracting(false);
@@ -377,8 +374,8 @@ export function ImageQuestionExtractorModal({
                     </>
                   )}
                   {keySource === 'none' && (
-                    <span className="text-amber-800 font-medium">
-                      No Gemini API key configured ({GEMINI_SCANNER_MODEL})
+                    <span className="text-slate-600">
+                      Ready ({GEMINI_SCANNER_MODEL}) — add a browser key if running on static Firebase Hosting
                     </span>
                   )}
                 </span>
@@ -404,7 +401,7 @@ export function ImageQuestionExtractorModal({
             {showKeyEditor && (
               <div className="space-y-2 pt-2 border-t border-slate-200">
                 <p className="text-[11px] text-slate-600">
-                  Enter your Gemini API key. It is stored only in this browser&apos;s localStorage and sent directly to Gemini ({GEMINI_SCANNER_MODEL}) — never to any server, Netlify, or Firebase Function.
+                  Your key is stored only in this browser&apos;s localStorage and used automatically for direct Gemini scanning ({GEMINI_SCANNER_MODEL}) on static hosts like Firebase Hosting.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative flex-1 min-w-[200px]">
