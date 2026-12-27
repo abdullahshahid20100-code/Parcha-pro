@@ -134,6 +134,13 @@ export function DashboardPage() {
   const [exporting, setExporting] = useState<null | 'paper' | 'answer' | 'whatsapp'>(null);
   const [copiedAnswers, setCopiedAnswers] = useState(false);
   const [previewEditMode, setPreviewEditMode] = useState(true);
+  const [showAppLogo, setShowAppLogo] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('parchapro_show_app_logo') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [generatingPaper, setGeneratingPaper] = useState(false);
   const [savingPaper, setSavingPaper] = useState(false);
   const [refreshingPlan, setRefreshingPlan] = useState(false);
@@ -1113,6 +1120,29 @@ export function DashboardPage() {
                   />
                   <span>Show Answer Key below paper</span>
                 </label>
+
+                {isPro && (
+                  <label
+                    className="inline-flex items-center gap-2 font-medium cursor-pointer text-slate-700"
+                    title="Optional: show ParchaPro logo on top, watermark, and footer of the paper"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={showAppLogo}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setShowAppLogo(next);
+                        try {
+                          window.localStorage.setItem('parchapro_show_app_logo', next ? '1' : '0');
+                        } catch {
+                          // ignore storage errors
+                        }
+                      }}
+                      className="accent-[#14532D] w-4 h-4 rounded"
+                    />
+                    <span>Show App Logo</span>
+                  </label>
+                )}
               </div>
             </div>
 
@@ -1223,7 +1253,7 @@ export function DashboardPage() {
             questions={selectedQuestions}
             attemptCounts={attemptCounts}
             questionTypes={questionTypes}
-            hideAppBranding={isPro}
+            hideAppBranding={isPro ? !showAppLogo : false}
             editMode={isPro && previewEditMode}
             onUpdateMeta={handleUpdateMeta}
             onUpdateQuestion={handleUpdateQuestion}

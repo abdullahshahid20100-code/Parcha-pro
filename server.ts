@@ -210,10 +210,13 @@ async function startServer() {
 
       const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
       const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      const className = typeof req.body?.className === 'string' ? req.body.className.trim().slice(0, 120) : '';
+      const subjectName = typeof req.body?.subjectName === 'string' ? req.body.subjectName.trim().slice(0, 120) : '';
+      const chapterName = typeof req.body?.chapterName === 'string' ? req.body.chapterName.trim().slice(0, 160) : '';
       const typeHintRaw = typeof req.body?.typeHint === 'string' ? req.body.typeHint.trim().toLowerCase() : 'auto';
       const typeHint = /^[a-z0-9_]{2,40}$/.test(typeHintRaw) ? typeHintRaw : 'auto';
       const languageHint =
-        typeof req.body?.languageHint === 'string' ? req.body.languageHint.trim() : 'auto';
+        typeof req.body?.languageHint === 'string' ? req.body.languageHint.trim().slice(0, 40) : 'auto';
 
       const defaultTypeCatalog: Array<{ key: string; label: string; defaultMarks: number }> = [
         { key: 'mcq', label: 'MCQs (Objective)', defaultMarks: 1 },
@@ -275,12 +278,52 @@ async function startServer() {
         'For MCQs: extract exactly 4 options into options[] (clean without "(A)/(B)" prefixes), and set correctOptionIndex (0-3) if an answer is highlighted, ticked, or listed; otherwise use 0.',
         `Set "type" to one of these exact keys: ${typeCatalogSummary}.`,
         'If a specific Type focus hint (other than "auto") is given and matches the image content, use that exact key for extracted items.',
+        'Respect the target Class, Subject, Chapter, and Language context provided by the user.',
         'Suggest realistic Pakistani board marks (e.g. 1 for MCQ or Words/Meanings, 2 for short/grammar, 5 for long/khulasa/ayats unless explicit marks are printed).',
         'Suggest difficulty: "easy", "medium", or "hard".',
         'If no items are legible, return an empty array.',
       ].join(' ');
 
-      const userPrompt = `Extract all exam items from this image. Type focus hint: ${typeHint}. Language hint: ${languageHint}. Allowed type keys: ${Array.from(allowedTypesMap.keys()).join(', ')}.`;
+      const userPrompt = [
+        'Extract all exam items from this image.',
+        `Target Class: ${className || 'Not specified'}.`,
+        `Target Subject: ${subjectName || 'Not specified'}.`,
+        `Target Chapter: ${chapterName || 'Not specified'}.`,
+        `Type focus hint: ${typeHint}.`,
+        `Language hint: ${languageHint}.`,
+        `Allowed type keys: ${Array.from(allowedTypesMap.keys()).join(', ')}.`,
+      ].join(' ');
+
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const extractStatusCode = (err: unknown): number | undefined => {
+        if (!err || typeof err !== 'object') return undefined;
+        const rec = err as { status?: unknown; statusCode?: unknown; code?: unknown };
+        const candidate = Number(rec.status ?? rec.statusCode ?? rec.code);
+        return Number.isFinite(candidate) ? candidate : undefined;
+      };
+      const isTransientErr = (statusCode: number | undefined, msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          statusCode === 500 ||
+          statusCode === 502 ||
+          statusCode === 503 ||
+          statusCode === 504 ||
+          lower.includes('high demand') ||
+          lower.includes('overloaded') ||
+          lower.includes('unavailable') ||
+          lower.includes('deadline') ||
+          lower.includes('try again later')
+        );
+      };
+      const isQuotaErr = (statusCode: number | undefined, msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          statusCode === 429 ||
+          lower.includes('resource_exhausted') ||
+          lower.includes('quota') ||
+          lower.includes('rate limit')
+        );
+      };
 
       try {
         const schema = {
@@ -311,50 +354,96 @@ async function startServer() {
           },
         };
 
-        const attempts: Array<{ model: string; thinkingLevel: 'minimal' | 'low'; timeoutMs: number }> = [
-          { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 16000 },
-          { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 18000 },
-          { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 25000 },
+        const modelPlan: Array<{
+          model: string;
+          thinkingLevel: 'minimal' | 'low';
+          timeoutMs: number;
+          retryDelaysMs: number[];
+        }> = [
+          {
+            model: 'gemini-3.5-flash-lite',
+            thinkingLevel: 'minimal',
+            timeoutMs: 18000,
+            retryDelaysMs: [1000, 2500],
+          },
+          {
+            model: 'gemini-helium',
+            thinkingLevel: 'minimal',
+            timeoutMs: 18000,
+            retryDelaysMs: [1000],
+          },
+          {
+            model: 'gemini-4-hydrogen',
+            thinkingLevel: 'low',
+            timeoutMs: 25000,
+            retryDelaysMs: [],
+          },
         ];
 
         let interaction: { output_text?: string } | null = null;
         let lastErr: unknown = null;
 
-        for (const attempt of attempts) {
-          try {
-            interaction = await geminiClient.interactions.create(
-              {
-                model: attempt.model,
-                system_instruction: systemInstruction,
-                input: [
-                  {
-                    type: 'image',
-                    mime_type: mimeType,
-                    data: cleanBase64,
-                  },
-                  {
+        for (let planIdx = 0; planIdx < modelPlan.length; planIdx += 1) {
+          const plan = modelPlan[planIdx];
+          let shouldFallback = false;
+
+          for (let attempt = 0; attempt <= plan.retryDelaysMs.length; attempt += 1) {
+            if (attempt > 0) {
+              await sleep(plan.retryDelaysMs[attempt - 1]);
+            }
+            try {
+              interaction = await geminiClient.interactions.create(
+                {
+                  model: plan.model,
+                  system_instruction: systemInstruction,
+                  input: [
+                    {
+                      type: 'image',
+                      mime_type: mimeType,
+                      data: cleanBase64,
+                    },
+                    {
+                      type: 'text',
+                      text: userPrompt,
+                    },
+                  ],
+                  generation_config: { thinking_level: plan.thinkingLevel },
+                  store: false,
+                  response_format: {
                     type: 'text',
-                    text: userPrompt,
+                    mime_type: 'application/json',
+                    schema,
                   },
-                ],
-                generation_config: { thinking_level: attempt.thinkingLevel },
-                store: false,
-                response_format: {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema,
                 },
-              },
-              { timeout: attempt.timeoutMs, maxRetries: 0 }
-            );
-            break;
-          } catch (err) {
-            lastErr = err;
-            const msg = err instanceof Error ? err.message : String(err || '');
-            if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
-              throw err;
+                { timeout: plan.timeoutMs, maxRetries: 0 }
+              );
+              break;
+            } catch (err) {
+              lastErr = err;
+              const statusCode = extractStatusCode(err);
+              const msg = err instanceof Error ? err.message : String(err || '');
+
+              if (isQuotaErr(statusCode, msg)) {
+                shouldFallback = planIdx < modelPlan.length - 1;
+                break;
+              }
+              if (isTransientErr(statusCode, msg)) {
+                if (attempt < plan.retryDelaysMs.length) {
+                  continue;
+                }
+                shouldFallback = planIdx < modelPlan.length - 1;
+                break;
+              }
+              if (statusCode === 401 || statusCode === 403) {
+                throw err;
+              }
+              shouldFallback = planIdx < modelPlan.length - 1;
+              break;
             }
           }
+
+          if (interaction) break;
+          if (!shouldFallback) break;
         }
 
         if (!interaction) {
@@ -424,15 +513,29 @@ async function startServer() {
 
         res.json({ questions: normalized });
       } catch (err) {
+        const statusCode = extractStatusCode(err);
         const message = err instanceof Error ? err.message : 'Failed to extract questions from image.';
         console.error('Gemini extraction error:', message);
+        if (isQuotaErr(statusCode, message)) {
+          res.status(429).json({
+            error: 'AI quota limit reached. Please wait a moment and try again.',
+          });
+          return;
+        }
+        if (isTransientErr(statusCode, message)) {
+          res.status(503).json({
+            error: 'AI service is temporarily experiencing high demand. Please try again in a moment.',
+          });
+          return;
+        }
+        if (statusCode === 401 || statusCode === 403) {
+          res.status(statusCode).json({
+            error: 'Invalid or unauthorized GEMINI_API_KEY. Please check Settings > Secrets.',
+          });
+          return;
+        }
         res.status(502).json({
-          error:
-            message.includes('API_KEY') || message.includes('401') || message.includes('403')
-              ? 'Invalid or missing GEMINI_API_KEY. Please check Settings > Secrets.'
-              : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-              ? 'AI quota limit reached. Please wait a moment and try again.'
-              : `Could not read questions from this image (${message.slice(0, 120)}).`,
+          error: `Could not read questions from this image (${message.slice(0, 120)}).`,
         });
       }
     }

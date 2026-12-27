@@ -732,7 +732,19 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     return (
       <div className="mb-2">
         {/* Top Centered Academy Title & Address */}
-        <div className="text-center mb-2.5">
+        <div className={`relative text-center mb-2.5 ${!hideAppBranding ? 'px-[88px]' : ''}`}>
+          {!hideAppBranding && (
+            <div className="absolute top-0 right-0 flex items-center gap-1.5 bg-white border border-neutral-300 rounded px-2 py-1">
+              <img
+                src="/favicon.png"
+                alt="ParchaPro"
+                className="w-4 h-4 rounded-[3px] object-contain shrink-0"
+              />
+              <span className="font-display text-[10px] font-bold tracking-tight text-black whitespace-nowrap leading-none">
+                Parcha<span className="text-[#14532D]">Pro</span>
+              </span>
+            </div>
+          )}
           <h2 className="text-[26px] font-bold tracking-tight text-black leading-[1.15]">
             {branding?.schoolName?.trim() || 'The Abdullah School System'}
           </h2>
@@ -1118,7 +1130,19 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
   };
 
   const renderAnswerHeader = () => (
-    <div className="border-b-2 border-black pb-3 mb-3 text-center">
+    <div className={`relative border-b-2 border-black pb-3 mb-3 text-center ${!hideAppBranding ? 'px-[88px]' : ''}`}>
+      {!hideAppBranding && (
+        <div className="absolute top-0 right-0 flex items-center gap-1.5 bg-white border border-neutral-300 rounded px-2 py-1">
+          <img
+            src="/favicon.png"
+            alt="ParchaPro"
+            className="w-4 h-4 rounded-[3px] object-contain shrink-0"
+          />
+          <span className="font-display text-[10px] font-bold tracking-tight text-black whitespace-nowrap leading-none">
+            Parcha<span className="text-[#14532D]">Pro</span>
+          </span>
+        </div>
+      )}
       <div className="flex items-center justify-center gap-2 mb-1">
         <img
           src={hasLogo ? branding!.logoDataUrl : '/default_school_logo.png'}
@@ -1203,8 +1227,15 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
     >
       <span className="tabular-nums truncate text-left">{leftLabel}</span>
       {!hideAppBranding && (
-        <span className="text-center font-semibold tracking-tight whitespace-nowrap text-neutral-800">
-          Powered by Parcha<span className="text-[#14532D]">Pro</span>
+        <span className="inline-flex items-center justify-center gap-1 font-semibold tracking-tight whitespace-nowrap text-neutral-800">
+          <img
+            src="/favicon.png"
+            alt=""
+            className="w-3.5 h-3.5 rounded-[2px] object-contain shrink-0"
+          />
+          <span>
+            Powered by Parcha<span className="text-[#14532D]">Pro</span>
+          </span>
         </span>
       )}
       <span className="font-semibold tabular-nums whitespace-nowrap text-right">
