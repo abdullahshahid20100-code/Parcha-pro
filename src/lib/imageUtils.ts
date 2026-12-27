@@ -90,7 +90,7 @@ export async function compressOcrPhoto(
       el.src = objectUrl;
     });
 
-    const maxEdge = 1600;
+    const maxEdge = 1400;
     const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
     const targetW = Math.max(1, Math.round(img.width * scale));
     const targetH = Math.max(1, Math.round(img.height * scale));
@@ -105,7 +105,7 @@ export async function compressOcrPhoto(
     ctx.fillRect(0, 0, targetW, targetH);
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    const previewUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const previewUrl = canvas.toDataURL('image/jpeg', 0.82);
     const base64 = previewUrl.replace(/^data:image\/jpeg;base64,/, '');
     return { base64, mimeType: 'image/jpeg', previewUrl };
   } finally {

@@ -1,17 +1,16 @@
 import { GoogleGenAI } from '@google/genai';
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_BASE64_LENGTH = 5_000_000;
+const MAX_BASE64_LENGTH = 6_500_000;
 
 function jsonResponse(statusCode, payload) {
-  return {
-    statusCode,
+  return new Response(JSON.stringify(payload), {
+    status: statusCode,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
     },
-    body: JSON.stringify(payload),
-  };
+  });
 }
 
 function parseJsonArraySafe(rawText) {
@@ -25,8 +24,19 @@ function parseJsonArraySafe(rawText) {
   return Array.isArray(parsed) ? parsed : [];
 }
 
-export async function handler(event) {
-  if (event.httpMethod !== 'POST') {
+function formatGeminiError(err) {
+  const message = err instanceof Error ? err.message : String(err || 'Failed to extract questions.');
+  if (message.includes('API_KEY') || message.includes('401') || message.includes('403')) {
+    return 'Invalid or unauthorized GEMINI_API_KEY on Netlify. Verify your key in Site configuration -> Environment variables, then redeploy.';
+  }
+  if (message.includes('429') || message.includes('RESOURCE_EXHAUSTED')) {
+    return 'Gemini API quota limit reached. Please wait a minute and try again.';
+  }
+  return `Could not read questions from this image (${message.slice(0, 140)}). Try a clearer or cropped photo.`;
+}
+
+export default async function handler(req) {
+  if (req.method !== 'POST') {
     return jsonResponse(405, { error: 'Method not allowed. Use POST.' });
   }
 
@@ -40,10 +50,7 @@ export async function handler(event) {
 
   let body;
   try {
-    const rawBody = event.isBase64Encoded
-      ? Buffer.from(event.body || '', 'base64').toString('utf8')
-      : event.body || '{}';
-    body = JSON.parse(rawBody);
+    body = await req.json();
   } catch {
     return jsonResponse(400, { error: 'Invalid JSON request body.' });
   }
@@ -125,27 +132,29 @@ export async function handler(event) {
 
   const userPrompt = `Extract all exam items from this image. Type focus hint: ${typeHint}. Language hint: ${languageHint}. Allowed type keys: ${Array.from(allowedTypesMap.keys()).join(', ')}.`;
 
-  try {
-    const interaction = await geminiClient.interactions.create({
-      model: 'gemini-helium',
-      system_instruction: systemInstruction,
-      input: [
-        {
-          type: 'image',
-          mime_type: mimeType,
-          data: cleanBase64,
-        },
-        {
-          type: 'text',
-          text: userPrompt,
-        },
-      ],
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
+  // Use Netlify Functions v2 streaming NDJSON response so headers flush immediately
+  // and long OCR scans (12-30s) never hit Netlify's 10s synchronous timeout.
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      let closed = false;
+      const sendLine = (obj) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+        } catch {
+          closed = true;
+        }
+      };
+
+      sendLine({ status: 'processing' });
+      const heartbeat = setInterval(() => {
+        sendLine({ status: 'processing' });
+      }, 2000);
+
+      try {
+        const schema = {
           type: 'array',
           items: {
             type: 'object',
@@ -171,69 +180,130 @@ export async function handler(event) {
             },
             required: ['type', 'language', 'questionText', 'marks', 'difficulty'],
           },
-        },
-      },
-    });
-
-    const parsed = parseJsonArraySafe(interaction.output_text);
-
-    const validLangs = new Set(['en', 'ur', 'bilingual']);
-    const validDiffs = new Set(['easy', 'medium', 'hard']);
-
-    const normalized = parsed
-      .slice(0, 60)
-      .map((item) => {
-        const cleanedCandidate = String(item.type || '')
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9_]+/g, '_')
-          .slice(0, 40);
-        const fallbackType = typeHint !== 'auto' ? typeHint : 'short';
-        const type = allowedTypesMap.has(cleanedCandidate) ? cleanedCandidate : fallbackType;
-        const language = validLangs.has(String(item.language)) ? String(item.language) : 'en';
-        const difficulty = validDiffs.has(String(item.difficulty)) ? String(item.difficulty) : 'medium';
-        const questionText = String(item.questionText || '').trim().slice(0, 2000);
-        const questionTextUr = String(item.questionTextUr || '').trim().slice(0, 2000);
-        const options =
-          type === 'mcq' && Array.isArray(item.options)
-            ? item.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 500))
-            : [];
-        while (type === 'mcq' && options.length < 4) options.push('');
-        const correctOptionIndex =
-          type === 'mcq' ? Math.min(3, Math.max(0, Number(item.correctOptionIndex) || 0)) : undefined;
-        const answerText = String(item.answerText || '').trim().slice(0, 4000);
-        const rawMarks = Number(item.marks);
-        const suggestedDefault = allowedTypesMap.get(type)?.defaultMarks ?? 2;
-        const marks =
-          Number.isFinite(rawMarks) && rawMarks >= 0.5 && rawMarks <= 100
-            ? rawMarks
-            : suggestedDefault;
-
-        return {
-          type,
-          language,
-          questionText: questionText || questionTextUr,
-          questionTextUr,
-          options,
-          correctOptionIndex,
-          answerText,
-          marks,
-          difficulty,
         };
-      })
-      .filter((q) => Boolean(q.questionText || q.questionTextUr));
 
-    return jsonResponse(200, { questions: normalized });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to extract questions from image.';
-    console.error('Netlify Gemini extraction error:', message);
-    return jsonResponse(502, {
-      error:
-        message.includes('API_KEY') || message.includes('403')
-          ? 'Please check your GEMINI_API_KEY in Netlify Environment variables.'
-          : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-          ? 'AI quota limit reached. Please wait a moment and try again.'
-          : 'Could not read questions from this image. Try a clearer, well-lit photo.',
-    });
-  }
+        const attempts = [
+          { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 16000 },
+          { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 18000 },
+          { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 20000 },
+        ];
+
+        let interaction = null;
+        let lastErr = null;
+        for (const attempt of attempts) {
+          try {
+            interaction = await geminiClient.interactions.create(
+              {
+                model: attempt.model,
+                system_instruction: systemInstruction,
+                input: [
+                  {
+                    type: 'image',
+                    mime_type: mimeType,
+                    data: cleanBase64,
+                  },
+                  {
+                    type: 'text',
+                    text: userPrompt,
+                  },
+                ],
+                generation_config: { thinking_level: attempt.thinkingLevel },
+                store: false,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema,
+                },
+              },
+              { timeout: attempt.timeoutMs, maxRetries: 0 }
+            );
+            break;
+          } catch (err) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err || '');
+            // Stop immediately if the API key itself is invalid/unauthorized
+            if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
+              throw err;
+            }
+          }
+        }
+
+        if (!interaction) {
+          throw lastErr || new Error('All AI extraction models were unavailable.');
+        }
+
+        const parsed = parseJsonArraySafe(interaction.output_text);
+
+        const validLangs = new Set(['en', 'ur', 'bilingual']);
+        const validDiffs = new Set(['easy', 'medium', 'hard']);
+
+        const normalized = parsed
+          .slice(0, 60)
+          .map((item) => {
+            const cleanedCandidate = String(item.type || '')
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9_]+/g, '_')
+              .slice(0, 40);
+            const fallbackType = typeHint !== 'auto' ? typeHint : 'short';
+            const type = allowedTypesMap.has(cleanedCandidate) ? cleanedCandidate : fallbackType;
+            const language = validLangs.has(String(item.language)) ? String(item.language) : 'en';
+            const difficulty = validDiffs.has(String(item.difficulty)) ? String(item.difficulty) : 'medium';
+            const questionText = String(item.questionText || '').trim().slice(0, 2000);
+            const questionTextUr = String(item.questionTextUr || '').trim().slice(0, 2000);
+            const options =
+              type === 'mcq' && Array.isArray(item.options)
+                ? item.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 500))
+                : [];
+            while (type === 'mcq' && options.length < 4) options.push('');
+            const correctOptionIndex =
+              type === 'mcq' ? Math.min(3, Math.max(0, Number(item.correctOptionIndex) || 0)) : undefined;
+            const answerText = String(item.answerText || '').trim().slice(0, 4000);
+            const rawMarks = Number(item.marks);
+            const suggestedDefault = allowedTypesMap.get(type)?.defaultMarks ?? 2;
+            const marks =
+              Number.isFinite(rawMarks) && rawMarks >= 0.5 && rawMarks <= 100
+                ? rawMarks
+                : suggestedDefault;
+
+            return {
+              type,
+              language,
+              questionText: questionText || questionTextUr,
+              questionTextUr,
+              options,
+              correctOptionIndex,
+              answerText,
+              marks,
+              difficulty,
+            };
+          })
+          .filter((q) => Boolean(q.questionText || q.questionTextUr));
+
+        sendLine({ questions: normalized });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('Netlify Gemini extraction error:', msg);
+        sendLine({ error: formatGeminiError(err) });
+      } finally {
+        clearInterval(heartbeat);
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed
+          }
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform',
+    },
+  });
 }

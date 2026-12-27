@@ -282,54 +282,83 @@ async function startServer() {
       const userPrompt = `Extract all exam items from this image. Type focus hint: ${typeHint}. Language hint: ${languageHint}. Allowed type keys: ${Array.from(allowedTypesMap.keys()).join(', ')}.`;
 
       try {
-        const interaction = await geminiClient.interactions.create({
-          model: 'gemini-helium',
-          system_instruction: systemInstruction,
-          input: [
-            {
-              type: 'image',
-              mime_type: mimeType,
-              data: cleanBase64,
-            },
-            {
-              type: 'text',
-              text: userPrompt,
-            },
-          ],
-          generation_config: { thinking_level: 'low' },
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  type: { type: 'string' },
-                  language: {
-                    type: 'string',
-                    enum: ['en', 'ur', 'bilingual'],
-                  },
-                  questionText: { type: 'string' },
-                  questionTextUr: { type: 'string' },
-                  options: {
-                    type: 'array',
-                    items: { type: 'string' },
-                  },
-                  correctOptionIndex: { type: 'integer' },
-                  answerText: { type: 'string' },
-                  marks: { type: 'number' },
-                  difficulty: {
-                    type: 'string',
-                    enum: ['easy', 'medium', 'hard'],
-                  },
-                },
-                required: ['type', 'language', 'questionText', 'marks', 'difficulty'],
+        const schema = {
+          type: 'array' as const,
+          items: {
+            type: 'object' as const,
+            properties: {
+              type: { type: 'string' as const },
+              language: {
+                type: 'string' as const,
+                enum: ['en', 'ur', 'bilingual'],
+              },
+              questionText: { type: 'string' as const },
+              questionTextUr: { type: 'string' as const },
+              options: {
+                type: 'array' as const,
+                items: { type: 'string' as const },
+              },
+              correctOptionIndex: { type: 'integer' as const },
+              answerText: { type: 'string' as const },
+              marks: { type: 'number' as const },
+              difficulty: {
+                type: 'string' as const,
+                enum: ['easy', 'medium', 'hard'],
               },
             },
+            required: ['type', 'language', 'questionText', 'marks', 'difficulty'],
           },
-        });
+        };
+
+        const attempts: Array<{ model: string; thinkingLevel: 'minimal' | 'low'; timeoutMs: number }> = [
+          { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 16000 },
+          { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 18000 },
+          { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 25000 },
+        ];
+
+        let interaction: { output_text?: string } | null = null;
+        let lastErr: unknown = null;
+
+        for (const attempt of attempts) {
+          try {
+            interaction = await geminiClient.interactions.create(
+              {
+                model: attempt.model,
+                system_instruction: systemInstruction,
+                input: [
+                  {
+                    type: 'image',
+                    mime_type: mimeType,
+                    data: cleanBase64,
+                  },
+                  {
+                    type: 'text',
+                    text: userPrompt,
+                  },
+                ],
+                generation_config: { thinking_level: attempt.thinkingLevel },
+                store: false,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema,
+                },
+              },
+              { timeout: attempt.timeoutMs, maxRetries: 0 }
+            );
+            break;
+          } catch (err) {
+            lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err || '');
+            if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
+              throw err;
+            }
+          }
+        }
+
+        if (!interaction) {
+          throw lastErr instanceof Error ? lastErr : new Error('All AI extraction models were unavailable.');
+        }
 
         const rawJson = (interaction.output_text || '')
           .trim()
@@ -398,11 +427,11 @@ async function startServer() {
         console.error('Gemini extraction error:', message);
         res.status(502).json({
           error:
-            message.includes('API_KEY') || message.includes('403')
-              ? 'Please check your GEMINI_API_KEY in Settings > Secrets.'
+            message.includes('API_KEY') || message.includes('401') || message.includes('403')
+              ? 'Invalid or missing GEMINI_API_KEY. Please check Settings > Secrets.'
               : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
               ? 'AI quota limit reached. Please wait a moment and try again.'
-              : 'Could not read questions from this image. Try a clearer, well-lit photo.',
+              : `Could not read questions from this image (${message.slice(0, 120)}).`,
         });
       }
     }

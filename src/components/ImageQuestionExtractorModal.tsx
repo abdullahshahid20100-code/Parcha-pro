@@ -179,41 +179,117 @@ export function ImageQuestionExtractorModal({
           availableTypes: availableTypesPayload,
         }),
       });
-      const contentType = res.headers.get('content-type') || '';
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
       const isJson = contentType.includes('application/json');
-      const data = isJson
-        ? ((await res.json()) as {
-            questions?: Array<{
-              type: QuestionType;
-              language: LanguageMode;
-              questionText: string;
-              questionTextUr?: string;
-              options?: string[];
-              correctOptionIndex?: number;
-              answerText?: string;
-              marks: number;
-              difficulty: DifficultyLevel;
-            }>;
-            error?: string;
-          })
-        : {};
+      const isNdjson = contentType.includes('ndjson');
+
+      type ExtractedApiItem = {
+        type: QuestionType;
+        language: LanguageMode;
+        questionText: string;
+        questionTextUr?: string;
+        options?: string[];
+        correctOptionIndex?: number;
+        answerText?: string;
+        marks: number;
+        difficulty: DifficultyLevel;
+      };
+      type ExtractedApiPayload = {
+        status?: string;
+        questions?: ExtractedApiItem[];
+        error?: string;
+      };
+
+      let finalPayload: ExtractedApiPayload = {};
+
+      if (isNdjson) {
+        if (res.body && typeof res.body.getReader === 'function') {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (value) {
+              buffer += decoder.decode(value, { stream: !done });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() ?? '';
+              for (const line of lines) {
+                const clean = line.trim();
+                if (!clean) continue;
+                try {
+                  const parsed = JSON.parse(clean) as ExtractedApiPayload;
+                  if (parsed.error || Array.isArray(parsed.questions)) {
+                    finalPayload = parsed;
+                  }
+                } catch {
+                  // Ignore malformed heartbeat line
+                }
+              }
+            }
+            if (done) {
+              const tail = buffer.trim();
+              if (tail) {
+                try {
+                  const parsed = JSON.parse(tail) as ExtractedApiPayload;
+                  if (parsed.error || Array.isArray(parsed.questions)) {
+                    finalPayload = parsed;
+                  }
+                } catch {
+                  // Ignore trailing noise
+                }
+              }
+              break;
+            }
+          }
+        } else {
+          const rawStreamText = await res.text();
+          for (const line of rawStreamText.split('\n')) {
+            const clean = line.trim();
+            if (!clean) continue;
+            try {
+              const parsed = JSON.parse(clean) as ExtractedApiPayload;
+              if (parsed.error || Array.isArray(parsed.questions)) {
+                finalPayload = parsed;
+              }
+            } catch {
+              // Ignore non-JSON lines
+            }
+          }
+        }
+      } else if (isJson) {
+        finalPayload = (await res.json()) as ExtractedApiPayload;
+      }
+
       if (!res.ok) {
         if (res.status === 413) {
           throw new Error('This photo is too large to upload. Try a smaller or cropped image.');
         }
-        if (!isJson && (res.status === 404 || res.status === 405)) {
+        if (!isJson && !isNdjson && (res.status === 404 || res.status === 405)) {
           throw new Error(
             'Image scanner backend is not active on this live host yet. Deploy with the Netlify function included and set GEMINI_API_KEY in Environment variables.'
           );
         }
-        throw new Error(data.error || 'Could not extract questions from this image.');
-      }
-      if (!isJson) {
+        if (!isJson && !isNdjson && (res.status === 502 || res.status === 504)) {
+          throw new Error(
+            `Server timed out (${res.status}) while reading the photo. Please redeploy the latest Netlify update or crop the image to fewer items.`
+          );
+        }
         throw new Error(
-          'Image scanner backend is not active on this live host yet. Deploy with the Netlify function included and set GEMINI_API_KEY in Environment variables.'
+          finalPayload.error || `Could not extract questions (HTTP ${res.status}). Try again or check server logs.`
         );
       }
-      const list = data.questions || [];
+
+      if (!isJson && !isNdjson) {
+        throw new Error(
+          'Image scanner backend returned an HTML page instead of scan data. Deploy the latest Netlify functions build and set GEMINI_API_KEY.'
+        );
+      }
+
+      if (finalPayload.error) {
+        throw new Error(finalPayload.error);
+      }
+
+      const list = finalPayload.questions || [];
       if (list.length === 0) {
         setError('No readable questions were detected. Try a clearer, brighter photo.');
         setDrafts([]);
