@@ -206,6 +206,54 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["key", "label", "short", "languageScope", "defaultMarks", "orderIndex", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Saved SparkAI conversation session owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "languageMode": { "type": "string", "enum": ["auto", "en", "ur"] },
+        "classLevel": { "type": "string", "maxLength": 80 },
+        "messageCount": { "type": "number" },
+        "lastMessagePreview": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "languageMode", "classLevel", "messageCount", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a user's saved SparkAI chat session.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "hasImage": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "text", "createdAt"]
+    },
+    "ModerationAlert": {
+      "title": "ModerationAlert",
+      "description": "Admin notification triggered whenever any user (including admins or visitors) sends abusive or inappropriate words to SparkAI.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderEmail": { "type": "string", "maxLength": 200 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["admin", "user", "guest"] },
+        "source": { "type": "string", "enum": ["study_chat", "floating_chat"] },
+        "messageText": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "matchedTerms": { "type": "array", "description": "Matched flagged words (max 10)" },
+        "severity": { "type": "string", "enum": ["mild", "moderate", "severe"] },
+        "isRead": { "type": "boolean" },
+        "readAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderEmail", "senderName", "senderRole", "source", "messageText", "matchedTerms", "severity", "isRead", "createdAt"]
     }
   },
   "firestore": {
@@ -260,6 +308,18 @@
     "/questionTypes/{typeId}": {
       "schema": { "$ref": "#/entities/QuestionTypeConfig" },
       "description": "Global question types and paper section statement configurations managed by admins."
+    },
+    "/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "Saved SparkAI conversation sessions isolated per owner."
+    },
+    "/chatSessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Ordered message turns belonging to a SparkAI chat session."
+    },
+    "/moderationAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/ModerationAlert" },
+      "description": "Flagged profanity/abuse alerts from SparkAI visible only to admins."
     }
   }
 }

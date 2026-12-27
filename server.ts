@@ -107,7 +107,8 @@ async function startServer() {
   app.disable('x-powered-by');
   const smallJsonParser = express.json({ limit: '16kb' });
   app.use((req: Request, res: Response, next) => {
-    if (req.path.replace(/\/+$/, '').toLowerCase() === '/api/extract-questions') {
+    const normalizedPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (normalizedPath === '/api/extract-questions' || normalizedPath === '/api/study-chat') {
       next();
       return;
     }
@@ -537,6 +538,237 @@ async function startServer() {
         res.status(502).json({
           error: `Could not read questions from this image (${message.slice(0, 120)}).`,
         });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Bilingual English/Urdu Multimodal Study Chatbot (Server-Side Gemini API)
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/study-chat',
+    express.json({ limit: '10mb' }),
+    async (req: Request, res: Response) => {
+      const ip = req.ip || 'unknown';
+      if (!checkRateLimit(ip)) {
+        res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(503).json({
+          error: 'GEMINI_API_KEY is not configured. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-12) : [];
+      const cleanedMessages = rawMessages
+        .filter((m: unknown): m is { role?: unknown; text?: unknown } => Boolean(m && typeof m === 'object'))
+        .map((m: { role?: unknown; text?: unknown }) => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          text: String(m.text || '').trim().slice(0, 3000),
+        }))
+        .filter((m: { role: string; text: string }) => Boolean(m.text));
+
+      const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      const hasImage = Boolean(rawBase64);
+
+      if (hasImage && !ALLOWED_IMAGE_MIMES.has(mimeType)) {
+        res.status(400).json({ error: 'Unsupported image format. Upload JPG, PNG, or WebP.' });
+        return;
+      }
+      if (hasImage && rawBase64.length > MAX_BASE64_LENGTH) {
+        res.status(400).json({ error: 'Image is too large. Please upload a smaller photo.' });
+        return;
+      }
+      if (cleanedMessages.length === 0 && !hasImage) {
+        res.status(400).json({ error: 'Please type a question or attach an image.' });
+        return;
+      }
+
+      const languageMode =
+        req.body?.languageMode === 'ur' || req.body?.languageMode === 'en'
+          ? req.body.languageMode
+          : 'auto';
+      const classLevel =
+        typeof req.body?.classLevel === 'string' ? req.body.classLevel.trim().slice(0, 80) : '';
+
+      const langRule =
+        languageMode === 'ur'
+          ? 'Always reply in clear, natural Urdu using proper Nastaliq/Unicode script (NEVER write Roman Urdu). Keep mathematical symbols and formulas readable.'
+          : languageMode === 'en'
+          ? 'Always reply in clear, simple English suited for Pakistani students and teachers.'
+          : 'AUTO-DETECT LANGUAGE & LEVEL: Automatically detect the language the user writes in and reply naturally in that exact same language (English, Urdu Unicode/Nastaliq, Arabic, Punjabi, Pashto, Sindhi, etc.). If the user writes in Roman Urdu, reply in clean Urdu Unicode/Nastaliq script or simple Roman Urdu/English — NEVER use Hindi/Devanagari script unless the user explicitly writes in Devanagari. Automatically adapt your explanation depth to match any class or grade level (Primary, Middle, Matric, FSc, O-Level, University, or General) based on the question itself.';
+
+      const systemInstruction = [
+        'Your name is "SparkAI", the official assistant, study tutor, and guide for ParchaPro (Auto Paper Maker).',
+        'IDENTITY & CREATOR RULE: You were created by Abdullah Shahid (عبداللہ شاہد), who also built ParchaPro (Auto Paper Maker). ONLY mention Abdullah Shahid when the user explicitly asks who created, built, developed, made, or owns you or ParchaPro. Do NOT mention or repeat the creator name in normal answers about plans, payments, features, study help, or general questions. NEVER say Google, Gemini, OpenAI, or any other company created you or this website.',
+        'COMPLETE PARCHAPRO KNOWLEDGE (answer accurately whenever users ask anything about the website):',
+        '- Purpose: ParchaPro (Auto Paper Maker) helps Pakistani schools, teachers, academies, and students create, scan, edit, save, print, and download A4 exam papers in English, Urdu (RTL Nastaliq), and Bilingual formats.',
+        '- Plans & Pricing:',
+        '  1. Free Plan (Rs 0, 30-day trial): 5 papers per day for 30 days, 1 school per email, 1 device (teacher) login, ParchaPro logo/watermark/footer locked ON, direct browser A4 print. After 30 days, upgrade to continue.',
+        '  2. Basic Plan (Rs 300/month — Popular): 60 papers per month, up to 3 devices (teachers) on 1 email, up to 3 schools on 1 email, optional "Show App Logo" toggle (remove or show ParchaPro watermark/logo), Download Paper & Answer Key PDFs, WhatsApp Answer Key share, Live A4 Edit ("Click any text to edit"), and AI Image-to-Paper question scanner.',
+        '  3. Premium Plan (Rs 1,500/month — All Unlimited): Unlimited papers per month, unlimited devices (teachers), unlimited schools, optional "Show App Logo" toggle, Download Paper & Answer Key PDFs, WhatsApp Answer Key share, Live A4 Edit, and AI Image-to-Paper question scanner.',
+        '- Payment Method & Activation: Payments are accepted via **JazzCash** at **0336 4408173**. Send Rs 300 (Basic Plan) or Rs 1,500 (Premium Plan) to JazzCash **0336 4408173**, then send the payment screenshot with your registered email address on WhatsApp to **0336 4408173** (or use the JazzCash WhatsApp button on the **Plans & Pricing** page). After activation, open **Paper Builder** and click **Refresh Plan**. Paid plans stay active for 30 days.',
+        '- Account & Access: Users can sign up/login with email & password or Google sign-in, verify their email via the inbox link (resend available in the banner), and stay within their plan device limit (1 Free, 3 Basic, Unlimited Premium).',
+        '- Pages & Features: **Home** (overview, plans, floating SparkAI button), **Paper Builder** (`/dashboard`: select Class, Subject, Chapters, MCQs/Short/Long/Grammar/Ayat types, Auto Generate non-repeating papers or manual selection, add custom questions, swap/reorder items, adjust marks, scan book photos into questions, toggle Answer Key, live A4 editing, print/PDF, and paid Show App Logo toggle), **Saved Papers** (`/saved-papers`: edit, reprint, or delete past papers), **School Branding** (`/branding`: upload school logo, name, tagline, address, phone stamped on every paper), **Plans & Pricing** (`/plans`: compare plans, check quota/expiry, JazzCash WhatsApp button), **SparkAI** (`/study-chat`: English/Urdu text, saved chat history, photo upload, and microphone voice-to-text in Urdu & English), and **Installable App (PWA)** for mobile/desktop.',
+        'ALL-INFORMATION & STUDY TUTOR ROLE: Answer ANY genuine question clearly, accurately, and helpfully — including ParchaPro help, all Pakistani curriculum subjects (Matric, BISE, FSc, O-Level, Islamiyat, Tarjuma-tul-Quran, Urdu, English, Math, Physics, Chemistry, Biology, Computer Science, Pak Studies, History, Geography), translations, grammar, writing, coding, tech, and everyday general knowledge. Do not refuse valid questions by claiming you only handle study topics.',
+        'RESPECTFUL CONDUCT: If a user uses rude or abusive words, stay calm, never insult back, and politely ask them to use respectful language.',
+        classLevel ? `Target student level: ${classLevel}. Adjust explanation depth accordingly.` : '',
+        langRule,
+        'When a photo is attached (textbook page, handwritten math problem, MCQ sheet, diagram, Urdu passage, or Quranic Ayat), carefully read the image and solve or explain every asked question step by step.',
+        'Format answers cleanly with short headings, bullet points, numbered steps, and **bold** key answers. Use clean plain Unicode math symbols (like ×, ÷, √, ², ½) instead of raw LaTeX dollars.',
+        'Be polite, direct, accurate, and concise. Never invent facts if an image is blurry — politely ask for a clearer photo if something is unreadable.',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const lastMsg = cleanedMessages[cleanedMessages.length - 1];
+      const earlierMsgs = cleanedMessages.slice(0, -1);
+      const promptParts: string[] = [];
+      if (earlierMsgs.length > 0) {
+        promptParts.push('Previous conversation context:');
+        earlierMsgs.forEach((m: { role: string; text: string }) => {
+          promptParts.push(`${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text.slice(0, 1200)}`);
+        });
+        promptParts.push('');
+      }
+      promptParts.push(
+        `Student's current question: ${
+          lastMsg?.text || 'Please read this image carefully and solve or explain it step by step.'
+        }`
+      );
+
+      const inputParts: Array<
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'text'; text: string }
+      > = [];
+      if (hasImage) {
+        inputParts.push({
+          type: 'image',
+          mime_type: mimeType,
+          data: rawBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, ''),
+        });
+      }
+      inputParts.push({ type: 'text', text: promptParts.join('\n') });
+
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const extractStatusCode = (err: unknown): number | undefined => {
+        if (!err || typeof err !== 'object') return undefined;
+        const rec = err as { status?: unknown; statusCode?: unknown; code?: unknown };
+        const candidate = Number(rec.status ?? rec.statusCode ?? rec.code);
+        return Number.isFinite(candidate) ? candidate : undefined;
+      };
+      const isTransientErr = (statusCode: number | undefined, msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          statusCode === 500 ||
+          statusCode === 502 ||
+          statusCode === 503 ||
+          statusCode === 504 ||
+          lower.includes('high demand') ||
+          lower.includes('overloaded') ||
+          lower.includes('unavailable') ||
+          lower.includes('deadline')
+        );
+      };
+      const isQuotaErr = (statusCode: number | undefined, msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          statusCode === 429 ||
+          lower.includes('resource_exhausted') ||
+          lower.includes('quota') ||
+          lower.includes('rate limit')
+        );
+      };
+
+      const modelPlan: Array<{
+        model: string;
+        thinkingLevel: 'minimal' | 'low';
+        timeoutMs: number;
+        retryDelaysMs: number[];
+      }> = [
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 20000, retryDelaysMs: [1000, 2500] },
+        { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 20000, retryDelaysMs: [1000] },
+        { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 25000, retryDelaysMs: [] },
+      ];
+
+      try {
+        let interaction: { output_text?: string } | null = null;
+        let lastErr: unknown = null;
+
+        for (let planIdx = 0; planIdx < modelPlan.length; planIdx += 1) {
+          const plan = modelPlan[planIdx];
+          let shouldFallback = false;
+
+          for (let attempt = 0; attempt <= plan.retryDelaysMs.length; attempt += 1) {
+            if (attempt > 0) await sleep(plan.retryDelaysMs[attempt - 1]);
+            try {
+              interaction = await geminiClient.interactions.create(
+                {
+                  model: plan.model,
+                  system_instruction: systemInstruction,
+                  input: inputParts,
+                  generation_config: { thinking_level: plan.thinkingLevel },
+                  store: false,
+                },
+                { timeout: plan.timeoutMs, maxRetries: 0 }
+              );
+              break;
+            } catch (err) {
+              lastErr = err;
+              const statusCode = extractStatusCode(err);
+              const msg = err instanceof Error ? err.message : String(err || '');
+              if (isQuotaErr(statusCode, msg)) {
+                shouldFallback = planIdx < modelPlan.length - 1;
+                break;
+              }
+              if (isTransientErr(statusCode, msg)) {
+                if (attempt < plan.retryDelaysMs.length) continue;
+                shouldFallback = planIdx < modelPlan.length - 1;
+                break;
+              }
+              if (statusCode === 401 || statusCode === 403) throw err;
+              shouldFallback = planIdx < modelPlan.length - 1;
+              break;
+            }
+          }
+          if (interaction || !shouldFallback) break;
+        }
+
+        if (!interaction) {
+          throw lastErr instanceof Error ? lastErr : new Error('Study tutor is temporarily unavailable.');
+        }
+
+        const reply = (interaction.output_text || '').trim();
+        if (!reply) {
+          res.status(502).json({ error: 'Tutor returned an empty reply. Please try rephrasing.' });
+          return;
+        }
+        res.json({ reply });
+      } catch (err) {
+        const statusCode = extractStatusCode(err);
+        const message = err instanceof Error ? err.message : 'Could not answer right now.';
+        console.error('Study chat error:', message);
+        if (isQuotaErr(statusCode, message)) {
+          res.status(429).json({ error: 'AI quota limit reached. Please wait a moment and try again.' });
+          return;
+        }
+        if (isTransientErr(statusCode, message)) {
+          res.status(503).json({
+            error: 'AI service is temporarily experiencing high demand. Please try again in a moment.',
+          });
+          return;
+        }
+        if (statusCode === 401 || statusCode === 403) {
+          res.status(statusCode).json({
+            error: 'Invalid or unauthorized GEMINI_API_KEY. Please check Settings > Secrets.',
+          });
+          return;
+        }
+        res.status(502).json({ error: `Could not answer right now (${message.slice(0, 120)}).` });
       }
     }
   );

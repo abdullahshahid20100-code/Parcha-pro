@@ -7,6 +7,8 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -21,9 +23,16 @@ import { isValidQuestionTypeKey, slugifyQuestionTypeKey } from './questionTypes.
 import {
   type AcademicClass,
   type Chapter,
+  type ChatLanguageMode,
+  type ChatMessageRecord,
+  type ChatSession,
   type CustomQuestionType,
   type DifficultyLevel,
   type LanguageMode,
+  type ModerationAlert,
+  type ModerationSenderRole,
+  type ModerationSeverity,
+  type ModerationSource,
   type PaperQuestionSnapshot,
   type Question,
   type QuestionType,
@@ -1134,4 +1143,223 @@ export async function deleteQuestionType(typeId: string): Promise<void> {
   }
 }
 
+// -----------------------------------------------------------------------------
+// SparkAI Saved Chat Sessions & Messages
+// -----------------------------------------------------------------------------
+export async function listChatSessions(ownerId: string): Promise<ChatSession[]> {
+  const path = 'chatSessions';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('ownerId', '==', ownerId), limit(40))
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatSession, 'id'>) }))
+      .sort((a, b) => tsMillis(b.updatedAt) - tsMillis(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
 
+export async function createChatSession(
+  ownerId: string,
+  input: {
+    title: string;
+    languageMode: ChatLanguageMode;
+    classLevel: string;
+    firstPreview: string;
+  }
+): Promise<string> {
+  const path = 'chatSessions';
+  try {
+    const docRef = await addDoc(collection(db, path), {
+      ownerId,
+      title: input.title.trim().slice(0, 120) || 'New Chat',
+      languageMode: input.languageMode,
+      classLevel: (input.classLevel || '').trim().slice(0, 80),
+      messageCount: 0,
+      lastMessagePreview: input.firstPreview.trim().slice(0, 200),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listChatMessages(sessionId: string): Promise<ChatMessageRecord[]> {
+  const path = `chatSessions/${sessionId}/messages`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'chatSessions', sessionId, 'messages'), orderBy('createdAt', 'asc'), limit(200))
+    );
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ChatMessageRecord, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function appendChatMessage(
+  ownerId: string,
+  sessionId: string,
+  input: {
+    role: 'user' | 'assistant';
+    text: string;
+    hasImage?: boolean;
+    nextMessageCount: number;
+    languageMode: ChatLanguageMode;
+    classLevel: string;
+  }
+): Promise<string> {
+  const msgPath = `chatSessions/${sessionId}/messages`;
+  try {
+    const cleanText = input.text.trim().slice(0, 8000) || (input.hasImage ? '[Image attached]' : '...');
+    const msgRef = await addDoc(collection(db, 'chatSessions', sessionId, 'messages'), {
+      ownerId,
+      role: input.role,
+      text: cleanText,
+      hasImage: Boolean(input.hasImage),
+      createdAt: serverTimestamp(),
+    });
+    await updateDoc(doc(db, 'chatSessions', sessionId), {
+      languageMode: input.languageMode,
+      classLevel: (input.classLevel || '').trim().slice(0, 80),
+      messageCount: Math.min(5000, Math.max(0, Math.floor(input.nextMessageCount))),
+      lastMessagePreview: cleanText.replace(/\s+/g, ' ').slice(0, 200),
+      updatedAt: serverTimestamp(),
+    });
+    return msgRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, msgPath);
+  }
+}
+
+export async function deleteChatSession(sessionId: string): Promise<void> {
+  const path = `chatSessions/${sessionId}`;
+  try {
+    const msgSnap = await getDocs(query(collection(db, 'chatSessions', sessionId, 'messages'), limit(200)));
+    const batch = writeBatch(db);
+    msgSnap.docs.forEach((d) => batch.delete(d.ref));
+    batch.delete(doc(db, 'chatSessions', sessionId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// SparkAI Moderation Alerts (Admin Notifications)
+// -----------------------------------------------------------------------------
+export interface CreateModerationAlertInput {
+  senderUid: string;
+  senderEmail: string;
+  senderName: string;
+  senderRole: ModerationSenderRole;
+  source: ModerationSource;
+  messageText: string;
+  matchedTerms: string[];
+  severity: ModerationSeverity;
+}
+
+export async function createModerationAlert(input: CreateModerationAlertInput): Promise<void> {
+  const path = 'moderationAlerts';
+  try {
+    const safeTerms = input.matchedTerms
+      .map((t) => String(t || '').trim().slice(0, 60))
+      .filter(Boolean)
+      .slice(0, 10);
+    if (safeTerms.length === 0) return;
+
+    await addDoc(collection(db, path), {
+      senderUid: input.senderUid.trim().slice(0, 128),
+      senderEmail: (input.senderEmail || 'guest@visitor').trim().slice(0, 200),
+      senderName: (input.senderName || 'Visitor').trim().slice(0, 120),
+      senderRole: input.senderRole,
+      source: input.source,
+      messageText: input.messageText.trim().slice(0, 1000) || '(flagged)',
+      matchedTerms: safeTerms,
+      severity: input.severity,
+      isRead: false,
+      readAt: null,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Moderation alert write failed:', error);
+  }
+}
+
+export function subscribeModerationAlerts(
+  onAlerts: (alerts: ModerationAlert[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const q = query(collection(db, 'moderationAlerts'), orderBy('createdAt', 'desc'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ModerationAlert, 'id'>),
+      }));
+      onAlerts(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.warn('Moderation alerts listener error:', err);
+    }
+  );
+}
+
+export async function listModerationAlerts(): Promise<ModerationAlert[]> {
+  const path = 'moderationAlerts';
+  try {
+    const snap = await getDocs(query(collection(db, path), orderBy('createdAt', 'desc'), limit(60)));
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ModerationAlert, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function setModerationAlertRead(alertId: string, isRead: boolean): Promise<void> {
+  const path = `moderationAlerts/${alertId}`;
+  try {
+    await updateDoc(doc(db, 'moderationAlerts', alertId), {
+      isRead,
+      readAt: isRead ? serverTimestamp() : null,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markAllModerationAlertsRead(alertIds: string[]): Promise<void> {
+  const ids = alertIds.slice(0, 100);
+  if (ids.length === 0) return;
+  const path = 'moderationAlerts';
+  try {
+    const batch = writeBatch(db);
+    ids.forEach((id) => {
+      batch.update(doc(db, 'moderationAlerts', id), {
+        isRead: true,
+        readAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteModerationAlert(alertId: string): Promise<void> {
+  const path = `moderationAlerts/${alertId}`;
+  try {
+    await deleteDoc(doc(db, 'moderationAlerts', alertId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

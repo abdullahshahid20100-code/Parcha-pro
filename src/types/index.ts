@@ -186,3 +186,48 @@ export const LANGUAGE_LABELS: Record<LanguageMode, string> = {
 };
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'abdullahshahid.20100@gmail.com';
+
+export type ChatLanguageMode = 'auto' | 'en' | 'ur';
+
+export interface ChatSession {
+  id: string;
+  ownerId: string;
+  title: string;
+  languageMode: ChatLanguageMode;
+  classLevel: string;
+  messageCount: number;
+  lastMessagePreview: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  ownerId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  hasImage?: boolean;
+  createdAt?: Timestamp;
+}
+
+export type ModerationSeverity = 'mild' | 'moderate' | 'severe';
+
+export type ModerationSource = 'study_chat' | 'floating_chat';
+
+export type ModerationSenderRole = 'admin' | 'user' | 'guest';
+
+export interface ModerationAlert {
+  id: string;
+  senderUid: string;
+  senderEmail: string;
+  senderName: string;
+  senderRole: ModerationSenderRole;
+  source: ModerationSource;
+  messageText: string;
+  matchedTerms: string[];
+  severity: ModerationSeverity;
+  isRead: boolean;
+  readAt?: Timestamp | null;
+  createdAt?: Timestamp;
+}
+

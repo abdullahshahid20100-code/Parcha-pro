@@ -249,6 +249,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidChatSession(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'languageMode', 'classLevel', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'languageMode', 'classLevel', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.languageMode in ['auto', 'en', 'ur'] &&
+        data.classLevel is string && data.classLevel.size() <= 80 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['ownerId', 'role', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'role', 'text', 'hasImage', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.role in ['user', 'assistant'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 8000 &&
+        (!('hasImage' in data) || data.hasImage is bool) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidModerationAlert(data) {
+      return data.keys().hasAll(['senderUid', 'senderEmail', 'senderName', 'senderRole', 'source', 'messageText', 'matchedTerms', 'severity', 'isRead', 'createdAt']) &&
+        data.keys().hasOnly(['senderUid', 'senderEmail', 'senderName', 'senderRole', 'source', 'messageText', 'matchedTerms', 'severity', 'isRead', 'readAt', 'createdAt']) &&
+        isValidId(data.senderUid) &&
+        data.senderEmail is string && data.senderEmail.size() <= 200 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.senderRole in ['admin', 'user', 'guest'] &&
+        data.source in ['study_chat', 'floating_chat'] &&
+        data.messageText is string && data.messageText.size() >= 1 && data.messageText.size() <= 1000 &&
+        data.matchedTerms is list && data.matchedTerms.size() >= 1 && data.matchedTerms.size() <= 10 &&
+        (data.matchedTerms[0] is string && data.matchedTerms[0].size() <= 60) &&
+        data.severity in ['mild', 'moderate', 'severe'] &&
+        data.isRead is bool &&
+        (!('readAt' in data) || data.readAt == null || data.readAt is timestamp) &&
+        data.createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // /admins/{userId}
     // -------------------------------------------------------------------------
@@ -565,6 +605,90 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['label', 'labelUr', 'short', 'paperHeading', 'paperHeadingUr', 'languageScope', 'subjectKeywords', 'defaultMarks', 'orderIndex', 'isActive', 'updatedAt']) &&
         isAdmin();
       allow delete: if isSignedIn() && isValidId(typeId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /chatSessions/{sessionId} — Saved SparkAI chat history (owner or admin)
+    // -------------------------------------------------------------------------
+    match /chatSessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(sessionId) &&
+        isValidChatSession(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(sessionId) &&
+        isValidChatSession(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'languageMode', 'classLevel', 'messageCount', 'lastMessagePreview', 'updatedAt']) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(sessionId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && (
+          get(/databases/$(database)/documents/chatSessions/$(sessionId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && isValidId(sessionId) && (
+          get(/databases/$(database)/documents/chatSessions/$(sessionId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) &&
+          isValidChatMessage(incoming()) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/chatSessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(messageId) && (
+          get(/databases/$(database)/documents/chatSessions/$(sessionId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // /moderationAlerts/{alertId} — SparkAI profanity alerts (Admin reads only)
+    // -------------------------------------------------------------------------
+    match /moderationAlerts/{alertId} {
+      allow get: if isAdmin() && isValidId(alertId);
+      allow list: if isAdmin();
+      allow create: if isValidId(alertId) &&
+        isValidModerationAlert(incoming()) &&
+        incoming().isRead == false &&
+        (!('readAt' in incoming()) || incoming().readAt == null) &&
+        incoming().createdAt == request.time && (
+          (isSignedIn() &&
+            incoming().senderUid == request.auth.uid &&
+            incoming().senderRole in ['admin', 'user'] &&
+            (incoming().senderRole != 'admin' || isAdmin())) ||
+          (!isSignedIn() &&
+            incoming().senderUid == 'guest' &&
+            incoming().senderEmail == 'guest@visitor' &&
+            incoming().senderRole == 'guest' &&
+            incoming().source == 'floating_chat')
+        );
+      allow update: if isAdmin() && isValidId(alertId) &&
+        isValidModerationAlert(incoming()) &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().senderEmail == existing().senderEmail &&
+        incoming().senderName == existing().senderName &&
+        incoming().senderRole == existing().senderRole &&
+        incoming().source == existing().source &&
+        incoming().messageText == existing().messageText &&
+        incoming().matchedTerms == existing().matchedTerms &&
+        incoming().severity == existing().severity &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt']);
+      allow delete: if isAdmin() && isValidId(alertId);
     }
   }
 }

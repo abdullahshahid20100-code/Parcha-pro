@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -8,12 +8,14 @@ import {
   Home,
   LogOut,
   Menu,
+  MessageSquareText,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import { PWAInstallSidebarButton } from './PWAInstallUI.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
+import { subscribeModerationAlerts } from '../lib/dataService.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
 
 interface LayoutProps {
@@ -28,6 +30,23 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [verifyMessage, setVerifyMessage] = useState('');
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+
+  useEffect(() => {
+    if (!isAdmin || !user?.uid) {
+      setUnreadAlerts(0);
+      return;
+    }
+    const unsub = subscribeModerationAlerts(
+      (alerts) => {
+        setUnreadAlerts(alerts.filter((a) => !a.isRead).length);
+      },
+      () => {
+        setUnreadAlerts(0);
+      }
+    );
+    return unsub;
+  }, [isAdmin, user?.uid]);
 
   const handleLogout = async () => {
     await logout();
@@ -38,6 +57,7 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
     { to: '/', label: 'Home', icon: Home, end: true },
     { to: '/dashboard', label: 'Paper Builder', icon: FilePlus2, end: false },
     { to: '/saved-papers', label: 'Saved Papers', icon: FolderOpen, end: false },
+    { to: '/study-chat', label: 'SparkAI', icon: MessageSquareText, end: false },
     { to: '/branding', label: 'School Branding', icon: Building2, end: false },
     { to: '/plans', label: 'Plans & Pricing', icon: Crown, end: false },
     { to: '/admin', label: 'Admin Panel', icon: ShieldCheck, end: false },
@@ -83,7 +103,15 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
             }
           >
             <Icon className="w-4 h-4 shrink-0" />
-            <span>{label}</span>
+            <span className="flex-1 min-w-0 truncate">{label}</span>
+            {to === '/admin' && isAdmin && unreadAlerts > 0 && (
+              <span
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums shrink-0"
+                title={`${unreadAlerts} unread moderation alert(s)`}
+              >
+                {unreadAlerts > 99 ? '99+' : unreadAlerts}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>

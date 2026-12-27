@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, Eye, EyeOff, KeyRound, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { compressOcrPhoto } from '../lib/imageUtils.ts';
 import type { QuestionInput } from '../lib/dataService.ts';
+import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   clearGeminiApiKey,
   extractQuestionsFromImage,
@@ -76,6 +77,7 @@ export function ImageQuestionExtractorModal({
   allowVisibilityToggle = false,
   commitLabel,
 }: ImageQuestionExtractorModalProps) {
+  const { isAdmin } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [classId, setClassId] = useState(defaultClassId);
@@ -269,9 +271,15 @@ export function ImageQuestionExtractorModal({
       );
     } catch (err) {
       if (err instanceof MissingBrowserKeyError) {
-        setShowKeyEditor(true);
+        if (isAdmin) {
+          setShowKeyEditor(true);
+          setError(err.message);
+        } else {
+          setError('Image scanner is temporarily unavailable right now. Please try again later.');
+        }
+      } else {
+        setError(err instanceof Error ? err.message : 'Extraction failed. Please try again.');
       }
-      setError(err instanceof Error ? err.message : 'Extraction failed. Please try again.');
     } finally {
       setExtracting(false);
     }
@@ -357,7 +365,8 @@ export function ImageQuestionExtractorModal({
         </div>
 
         <div className="overflow-y-auto p-5 space-y-5 flex-1">
-          {/* Direct Browser Gemini API Key Controls (always visible Change / Clear API Key button) */}
+          {/* Direct Browser Gemini API Key Controls (Admin only) */}
+          {isAdmin && (
           <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs text-slate-700 min-w-0">
@@ -455,6 +464,7 @@ export function ImageQuestionExtractorModal({
               </div>
             )}
           </div>
+          )}
 
           {error && (
             <div className="px-3.5 py-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-md">

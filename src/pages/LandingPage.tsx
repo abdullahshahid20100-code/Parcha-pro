@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo.tsx';
+import { FloatingStudyChat } from '../components/FloatingStudyChat.tsx';
 import { PlansGrid } from '../components/PlansGrid.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 
@@ -298,6 +299,7 @@ export function LandingPage() {
           </Link>
         </div>
       </footer>
+      <FloatingStudyChat />
     </div>
   );
 }

@@ -16,6 +16,7 @@ import { DashboardPage } from './pages/DashboardPage.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
 import { PlansPage } from './pages/PlansPage.tsx';
 import { SavedPapersPage } from './pages/SavedPapersPage.tsx';
+import { StudyChatPage } from './pages/StudyChatPage.tsx';
 
 function FullPageLoader() {
   return (
@@ -58,6 +59,14 @@ export default function App() {
                 element={
                   <ProtectedRoute>
                     <SavedPapersPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/study-chat"
+                element={
+                  <ProtectedRoute>
+                    <StudyChatPage />
                   </ProtectedRoute>
                 }
               />

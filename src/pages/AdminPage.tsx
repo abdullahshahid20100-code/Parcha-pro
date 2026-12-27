@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Papa from 'papaparse';
 import {
+  AlertTriangle,
+  Bell,
   Camera,
   Check,
   Download,
@@ -29,6 +31,7 @@ import {
   createSubject,
   deleteChapter,
   deleteClass,
+  deleteModerationAlert,
   deleteQuestion,
   deleteQuestionType,
   deleteSubject,
@@ -36,19 +39,24 @@ import {
   listAllUserUsage,
   listChapters,
   listClasses,
+  listModerationAlerts,
   listProfiles,
   listQuestions,
   listQuestionTypes,
   listSubjects,
   listUserDevices,
+  markAllModerationAlertsRead,
   saveQuestionType,
+  setModerationAlertRead,
   setUserPlan,
+  subscribeModerationAlerts,
   updateChapter,
   updateClass,
   updateQuestion,
   updateSubject,
   type QuestionInput,
 } from '../lib/dataService.ts';
+import { isUrduScript } from '../lib/studyChatbot.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
 import {
@@ -73,6 +81,7 @@ import type {
   CustomQuestionType,
   DifficultyLevel,
   LanguageMode,
+  ModerationAlert,
   Question,
   QuestionType,
   SchoolBranding,
@@ -83,7 +92,7 @@ import type {
   UserUsage,
 } from '../types/index.ts';
 
-type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users';
+type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users' | 'alerts';
 
 function formatFirestoreDate(value?: { toDate?: () => Date }): string {
   if (!value || typeof value.toDate !== 'function') return '—';
@@ -135,6 +144,10 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [loading, setLoading] = useState(true);
   const [refreshingUsers, setRefreshingUsers] = useState(false);
   const [updatingPlanUid, setUpdatingPlanUid] = useState<string | null>(null);
+  const [alerts, setAlerts] = useState<ModerationAlert[]>([]);
+  const [alertFilter, setAlertFilter] = useState<'all' | 'unread'>('all');
+  const [refreshingAlerts, setRefreshingAlerts] = useState(false);
+  const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   // Class form
@@ -328,6 +341,79 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!isAdmin || !user?.uid) {
+      setAlerts([]);
+      return;
+    }
+    const unsub = subscribeModerationAlerts(
+      (list) => setAlerts(list),
+      () => {
+        // rules may not be deployed yet
+      }
+    );
+    return unsub;
+  }, [isAdmin, user?.uid]);
+
+  const unreadAlertsCount = useMemo(
+    () => alerts.filter((a) => !a.isRead).length,
+    [alerts]
+  );
+
+  const visibleAlerts = useMemo(
+    () => (alertFilter === 'unread' ? alerts.filter((a) => !a.isRead) : alerts),
+    [alerts, alertFilter]
+  );
+
+  const handleRefreshAlerts = async () => {
+    if (!isAdmin) return;
+    setRefreshingAlerts(true);
+    try {
+      const list = await listModerationAlerts();
+      setAlerts(list);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setRefreshingAlerts(false);
+    }
+  };
+
+  const handleToggleAlertRead = async (alert: ModerationAlert) => {
+    setBusyAlertId(alert.id);
+    try {
+      await setModerationAlertRead(alert.id, !alert.isRead);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setBusyAlertId(null);
+    }
+  };
+
+  const handleMarkAllAlertsRead = async () => {
+    const unreadIds = alerts.filter((a) => !a.isRead).map((a) => a.id);
+    if (unreadIds.length === 0) return;
+    setBusyAlertId('all');
+    try {
+      await markAllModerationAlertsRead(unreadIds);
+      setNotice({ tone: 'success', text: `Marked ${unreadIds.length} alert(s) as read.` });
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setBusyAlertId(null);
+    }
+  };
+
+  const handleDeleteAlert = async (alertId: string) => {
+    setBusyAlertId(alertId);
+    try {
+      await deleteModerationAlert(alertId);
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setBusyAlertId(null);
+    }
+  };
 
   useEffect(() => {
     if (tab === 'users' && isAdmin && profiles.length > 0 && Object.keys(deviceCounts).length === 0) {
@@ -902,6 +988,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     { k: 'questions', label: 'Question Bank' },
                     { k: 'import', label: 'Bulk Import' },
                     { k: 'users', label: `Users (${userRows.length})` },
+                    { k: 'alerts', label: 'Alerts' },
                   ] as const
                 ).map((t) => (
                   <button
@@ -915,7 +1002,13 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     }`}
                   >
                     {t.k === 'users' && <Users className="w-3.5 h-3.5" />}
+                    {t.k === 'alerts' && <Bell className={`w-3.5 h-3.5 ${unreadAlertsCount > 0 ? 'text-red-600' : ''}`} />}
                     <span>{t.label}</span>
+                    {t.k === 'alerts' && unreadAlertsCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
+                        {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -939,6 +1032,24 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                 add or edit shared classes, subjects, chapters, and bank questions.
               </div>
             )}
+        {isAdmin && unreadAlertsCount > 0 && tab !== 'alerts' && (
+          <div className="px-4 py-3 text-xs bg-red-50 border border-red-200 text-red-900 rounded-md flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              <span>
+                <strong>{unreadAlertsCount}</strong> unread SparkAI moderation alert
+                {unreadAlertsCount === 1 ? '' : 's'} — inappropriate language detected.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('alerts')}
+              className="px-3 py-1 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700"
+            >
+              View Alerts
+            </button>
+          </div>
+        )}
         {notice && (
           <div
             className={`px-4 py-3 text-xs rounded-md border flex items-center justify-between gap-4 ${
@@ -2251,6 +2362,183 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {tab === 'alerts' && (
+          <section className="space-y-4">
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-red-600" />
+                    <span>SparkAI Moderation Alerts</span>
+                    {unreadAlertsCount > 0 && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
+                        {unreadAlertsCount} unread
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Real-time notifications whenever any user (including admins or home visitors) sends rude or abusive words to SparkAI.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setAlertFilter('all')}
+                      className={`px-2.5 py-1 font-medium ${
+                        alertFilter === 'all' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      All ({alerts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAlertFilter('unread')}
+                      className={`px-2.5 py-1 font-medium ${
+                        alertFilter === 'unread' ? 'bg-red-600 text-white' : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Unread ({unreadAlertsCount})
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={unreadAlertsCount === 0 || busyAlertId === 'all'}
+                    onClick={() => void handleMarkAllAlertsRead()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Mark All Read</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={refreshingAlerts}
+                    onClick={() => void handleRefreshAlerts()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingAlerts ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {!isAdmin ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Admin privileges are required to view moderation alerts.
+                </div>
+              ) : visibleAlerts.length === 0 ? (
+                <div className="p-10 text-center space-y-1.5">
+                  <p className="text-sm font-medium text-slate-800">
+                    {alertFilter === 'unread' ? 'No unread alerts' : 'No alerts yet'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Whenever anyone sends abusive or mild insult words (even &ldquo;kuta&rdquo;) to SparkAI, a notification will appear here instantly.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {visibleAlerts.map((alert) => {
+                    const isRtl = isUrduScript(alert.messageText);
+                    const createdLabel =
+                      alert.createdAt && typeof alert.createdAt.toDate === 'function'
+                        ? alert.createdAt.toDate().toLocaleString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : 'Just now';
+                    const severityCls =
+                      alert.severity === 'severe'
+                        ? 'bg-red-100 text-red-900 border-red-300'
+                        : alert.severity === 'moderate'
+                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                        : 'bg-yellow-50 text-yellow-900 border-yellow-300';
+                    const roleCls =
+                      alert.senderRole === 'admin'
+                        ? 'bg-slate-900 text-white'
+                        : alert.senderRole === 'guest'
+                        ? 'bg-slate-100 text-slate-700 border border-slate-300'
+                        : 'bg-emerald-50 text-emerald-900 border border-emerald-200';
+                    return (
+                      <div
+                        key={alert.id}
+                        className={`p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4 ${
+                          !alert.isRead ? 'bg-red-50/40' : 'bg-white'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            {!alert.isRead && (
+                              <span className="inline-block w-2 h-2 rounded-full bg-red-600 shrink-0" title="Unread" />
+                            )}
+                            <span className={`px-2 py-0.5 rounded font-semibold uppercase tracking-wide border ${severityCls}`}>
+                              {alert.severity}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded font-medium capitalize ${roleCls}`}>
+                              {alert.senderRole}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                              {alert.source === 'floating_chat' ? 'Home Widget' : 'SparkAI Page'}
+                            </span>
+                            <span className="text-slate-500 tabular-nums">{createdLabel}</span>
+                          </div>
+                          <div className="text-xs text-slate-700">
+                            <span className="font-semibold text-slate-950">{alert.senderName}</span>
+                            {alert.senderEmail && alert.senderEmail !== 'guest@visitor' && (
+                              <span className="text-slate-500"> · {alert.senderEmail}</span>
+                            )}
+                          </div>
+                          <p
+                            dir={isRtl ? 'rtl' : 'ltr'}
+                            className={`px-3 py-2 rounded-md border border-slate-200 bg-white text-slate-900 break-words ${
+                              isRtl ? 'font-urdu text-right text-[15px] leading-[1.9]' : 'text-sm'
+                            }`}
+                          >
+                            {alert.messageText}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                            <span className="font-medium">Matched:</span>
+                            {alert.matchedTerms.map((term) => (
+                              <span
+                                key={term}
+                                className="px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-red-800 font-mono text-[10px]"
+                              >
+                                {term}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex sm:flex-col items-center sm:items-end gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyAlertId === alert.id}
+                            onClick={() => void handleToggleAlertRead(alert)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{alert.isRead ? 'Mark Unread' : 'Mark Read'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAlertId === alert.id}
+                            onClick={() => void handleDeleteAlert(alert.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
