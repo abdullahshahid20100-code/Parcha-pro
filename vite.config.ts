@@ -9,6 +9,7 @@ export default defineConfig(() => {
   return {
     plugins: [
       react(),
+      base: '/Parcha-pro/',
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
