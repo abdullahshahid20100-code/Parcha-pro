@@ -182,7 +182,9 @@ export function PWAProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
-      if (isIOS) {
+      if (isInIframe) {
+        showHint('Preview window ke andar browser direct install block karta hai — live link Chrome mein open karke Download App click karein.');
+      } else if (isIOS) {
         showHint('iPhone/iPad: Safari Share button (↑) → Add to Home Screen tap karein.');
       } else if (isAndroid) {
         showHint('Chrome menu (⋮) → Install app / Add to Home screen tap karein.');
