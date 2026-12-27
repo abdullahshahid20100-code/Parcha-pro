@@ -391,21 +391,24 @@ export function ImageQuestionExtractorModal({
                   </span>
                 )}
               </div>
-              {apiKeySource !== 'env' && (
-                <button
-                  type="button"
-                  onClick={() => setShowKeyInput((prev) => !prev)}
-                  className="text-xs font-semibold text-[#14532D] hover:underline whitespace-nowrap"
-                >
-                  {showKeyInput ? 'Hide Key Settings' : apiKeySource === 'local' ? 'Update API Key' : 'Enter API Key'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowKeyInput((prev) => !prev)}
+                className="text-xs font-semibold text-[#14532D] hover:underline whitespace-nowrap"
+              >
+                {showKeyInput
+                  ? 'Hide API Key Settings'
+                  : apiKeySource === 'none'
+                  ? 'Enter API Key'
+                  : 'Change / Clear API Key'}
+              </button>
             </div>
 
-            {showKeyInput && apiKeySource !== 'env' && (
+            {showKeyInput && (
               <div className="space-y-2 pt-1 border-t border-slate-200/80">
                 <p className="text-[11px] text-slate-600">
-                  Paste your Gemini API key (saved locally in this browser only — no backend proxy is used).
+                  Saved browser key is used first; if cleared, the app falls back to{' '}
+                  <strong>VITE_GEMINI_API_KEY</strong> (if configured).
                 </p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
@@ -440,7 +443,7 @@ export function ImageQuestionExtractorModal({
                         onClick={handleClearApiKey}
                         className="px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 whitespace-nowrap"
                       >
-                        Remove
+                        Clear Key
                       </button>
                     )}
                   </div>

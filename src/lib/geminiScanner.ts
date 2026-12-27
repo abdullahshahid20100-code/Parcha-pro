@@ -82,13 +82,13 @@ export function getSavedGeminiApiKey(): string {
 }
 
 export function getEffectiveGeminiApiKey(): { key: string; source: 'env' | 'local' | 'none' } {
-  const envKey = getEnvGeminiApiKey();
-  if (envKey) {
-    return { key: envKey, source: 'env' };
-  }
   const localKey = getSavedGeminiApiKey();
   if (localKey) {
     return { key: localKey, source: 'local' };
+  }
+  const envKey = getEnvGeminiApiKey();
+  if (envKey) {
+    return { key: envKey, source: 'env' };
   }
   return { key: '', source: 'none' };
 }
@@ -337,37 +337,15 @@ export async function extractQuestionsWithGeminiDirect(
       const errorStatus = payload.error?.status || '';
       const lower = apiMessage.toLowerCase();
 
-      const isAuth =
-        res.status === 401 ||
-        res.status === 403 ||
-        lower.includes('api key') ||
-        lower.includes('api_key_invalid') ||
-        errorStatus === 'UNAUTHENTICATED' ||
-        errorStatus === 'PERMISSION_DENIED';
-
-      if (isAuth) {
-        throw new GeminiScannerError(
-          'Invalid or unauthorized Gemini API key. Please check your key and save it again.',
-          true
-        );
-      }
-
+      // Check quota (429) and temporary high-demand (503/5xx) FIRST so they never surface as invalid-key errors
       const isQuota =
-        res.status === 429 || lower.includes('quota') || lower.includes('resource_exhausted');
+        res.status === 429 ||
+        errorStatus === 'RESOURCE_EXHAUSTED' ||
+        lower.includes('quota') ||
+        lower.includes('rate limit');
       if (isQuota) {
         lastError = new GeminiScannerError(
-          'Gemini API quota limit reached. Wait a moment and try again, or use another API key.'
-        );
-        shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
-        break;
-      }
-
-      const isNotFound = res.status === 404 || errorStatus === 'NOT_FOUND';
-      if (isNotFound) {
-        lastError = new GeminiScannerError(
-          apiMessage
-            ? `Gemini API error: ${apiMessage}`
-            : `Model ${model} is unavailable (HTTP 404).`
+          'Gemini API quota limit reached. Wait a moment and try again, or change your API key.'
         );
         shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
         break;
@@ -377,12 +355,31 @@ export async function extractQuestionsWithGeminiDirect(
       if (isTransient) {
         lastError = new GeminiScannerError(
           apiMessage
-            ? `Gemini API temporarily busy: ${apiMessage}`
-            : `Gemini API temporarily unavailable (HTTP ${res.status}). Please try again in a moment.`
+            ? `Gemini API temporarily experiencing high demand: ${apiMessage}`
+            : `Gemini API temporarily unavailable due to high demand (HTTP ${res.status}). Please try again in a moment.`
         );
         if (attempt < retryDelaysMs.length) {
           continue;
         }
+        shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
+        break;
+      }
+
+      // Only show "Invalid or unauthorized Gemini API key" on actual 401/403 auth responses
+      if (res.status === 401 || res.status === 403) {
+        throw new GeminiScannerError(
+          'Invalid or unauthorized Gemini API key. Please check your key and save it again.',
+          true
+        );
+      }
+
+      const isNotFound = res.status === 404 || errorStatus === 'NOT_FOUND';
+      if (isNotFound) {
+        lastError = new GeminiScannerError(
+          apiMessage
+            ? `Gemini API error: ${apiMessage}`
+            : `Model ${model} is unavailable (HTTP 404).`
+        );
         shouldFallbackToNextModel = planIdx < modelPlan.length - 1;
         break;
       }
