@@ -94,13 +94,14 @@ interface GroupedSection {
 
 interface AtomicBlock {
   key: string;
-  kind: 'part-banner' | 'section-header' | 'question';
+  kind: 'part-banner' | 'section-header' | 'question' | 'words-inline';
   group: GroupedSection;
   partLabelEn?: string;
   partLabelUr?: string;
   question?: PaperQuestionSnapshot;
   sourceIndex?: number;
   questionIndex?: number;
+  wordItems?: Array<{ q: PaperQuestionSnapshot; sourceIndex: number; questionIndex: number }>;
 }
 
 interface AnswerBlock {
@@ -438,16 +439,32 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
         kind: 'section-header',
         group,
       });
-      group.items.forEach(({ q, sourceIndex }, idx) => {
-        list.push({
-          key: `q-${group.type}-${q.id}-${sourceIndex}`,
-          kind: 'question',
-          group,
-          question: q,
-          sourceIndex,
-          questionIndex: idx,
+      if (isWordsMeaningType(group.type)) {
+        const CHUNK_SIZE = 12;
+        for (let start = 0; start < group.items.length; start += CHUNK_SIZE) {
+          const slice = group.items.slice(start, start + CHUNK_SIZE).map((entry, offset) => ({
+            ...entry,
+            questionIndex: start + offset,
+          }));
+          list.push({
+            key: `words-${group.type}-${start}`,
+            kind: 'words-inline',
+            group,
+            wordItems: slice,
+          });
+        }
+      } else {
+        group.items.forEach(({ q, sourceIndex }, idx) => {
+          list.push({
+            key: `q-${group.type}-${q.id}-${sourceIndex}`,
+            kind: 'question',
+            group,
+            question: q,
+            sourceIndex,
+            questionIndex: idx,
+          });
         });
-      });
+      }
     }
     return list;
   }, [grouped]);
@@ -937,6 +954,52 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
               {marksLabel}
             </span>
           </div>
+        </div>
+      );
+    }
+
+    if (block.kind === 'words-inline') {
+      const items = block.wordItems || [];
+      const isUrSec = block.group.isUrduSection;
+      return (
+        <div
+          dir={isUrSec ? 'rtl' : 'ltr'}
+          className={`py-1.5 print-break-inside-avoid flex flex-wrap items-baseline gap-x-6 gap-y-1.5 ${
+            isUrSec
+              ? 'font-urdu text-[15px] leading-[2.2] text-right'
+              : 'text-[12.5px] leading-[1.6] text-left'
+          }`}
+        >
+          {items.map(({ q, sourceIndex, questionIndex }) => {
+            const itemIsUrdu =
+              q.language === 'ur' || (Boolean(q.questionTextUr) && !q.questionText) || isUrSec;
+            const displayText = itemIsUrdu
+              ? q.questionTextUr || q.questionText || ''
+              : q.questionText || q.questionTextUr || '';
+            return (
+              <span
+                key={`${q.id}-${sourceIndex}`}
+                dir={itemIsUrdu ? 'rtl' : 'ltr'}
+                className="inline-flex items-baseline gap-1.5 whitespace-nowrap"
+              >
+                <span className="font-bold tabular-nums">({questionIndex + 1})</span>
+                <InlineEditable
+                  value={displayText}
+                  editable={allowEdit && sourceIndex >= 0}
+                  dir={itemIsUrdu ? 'rtl' : 'ltr'}
+                  className={`font-medium text-black ${itemIsUrdu ? 'font-urdu text-[15px]' : ''}`}
+                  onCommit={(next) =>
+                    onUpdateQuestion?.(
+                      sourceIndex,
+                      itemIsUrdu
+                        ? { questionTextUr: next, questionText: next }
+                        : { questionText: next }
+                    )
+                  }
+                />
+              </span>
+            );
+          })}
         </div>
       );
     }

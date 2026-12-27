@@ -114,8 +114,10 @@ export function DashboardPage() {
   });
   const [sectionTargetMarks, setSectionTargetMarks] = useState<Partial<Record<string, string>>>({});
 
-  // Selected paper questions + history of previously generated IDs (non-repeat)
+  // Selected paper questions + pinned (manual/scanned) IDs + non-repeat history
   const [selectedQuestions, setSelectedQuestions] = useState<PaperQuestionSnapshot[]>([]);
+  const [pinnedQuestionIds, setPinnedQuestionIds] = useState<string[]>([]);
+  const [keepManualSelections, setKeepManualSelections] = useState(true);
   const [attemptCounts, setAttemptCounts] = useState<SectionAttemptCounts>({});
   const [previousGeneratedIds, setPreviousGeneratedIds] = useState<string[]>([]);
 
@@ -345,6 +347,69 @@ export function DashboardPage() {
     );
   };
 
+  const handleMatchTargetMarks = () => {
+    const goal = Math.max(1, Math.round(Number(targetTotalMarks) || 50));
+    const availableTypes = activeSubjectTypes.filter((t) => (poolCountsByType[t.key] || 0) > 0);
+    if (availableTypes.length === 0) {
+      setNotice({
+        tone: 'error',
+        text: 'Select a Class and Subject with questions in the bank first.',
+      });
+      return;
+    }
+
+    const nextCounts: AutoGenerateCounts = { ...counts };
+    availableTypes.forEach((t) => {
+      nextCounts[t.key] = 0;
+    });
+
+    const getMark = (typeKey: string) => {
+      const sample = questionPool.find((q) => q.type === typeKey);
+      const meta = activeSubjectTypes.find((t) => t.key === typeKey);
+      return Math.max(0.5, Number(sample?.marks) || meta?.defaultMarks || 1);
+    };
+
+    let currentSum = 0;
+    // Round-robin add questions across available types until target marks is reached or pool runs out
+    let progress = true;
+    while (currentSum < goal && progress) {
+      progress = false;
+      for (const t of availableTypes) {
+        if (currentSum >= goal) break;
+        const maxAvail = poolCountsByType[t.key] || 0;
+        const curQty = nextCounts[t.key] || 0;
+        if (curQty >= maxAvail) continue;
+        const m = getMark(t.key);
+        if (currentSum + m <= goal + 0.5 || currentSum === 0) {
+          nextCounts[t.key] = curQty + 1;
+          currentSum += m;
+          progress = true;
+        }
+      }
+      // If remaining gap is smaller than larger-mark items, try any 1-mark/smallest-mark item
+      if (!progress && currentSum < goal) {
+        const sortedAsc = [...availableTypes].sort((a, b) => getMark(a.key) - getMark(b.key));
+        for (const t of sortedAsc) {
+          const maxAvail = poolCountsByType[t.key] || 0;
+          const curQty = nextCounts[t.key] || 0;
+          if (curQty < maxAvail) {
+            nextCounts[t.key] = curQty + 1;
+            currentSum += getMark(t.key);
+            progress = true;
+            break;
+          }
+        }
+      }
+    }
+
+    setCounts(nextCounts);
+    setSectionTargetMarks({});
+    setNotice({
+      tone: 'success',
+      text: `Updated section quantities for ~${Math.round(currentSum * 100) / 100} marks. Click Auto Generate Paper to build it.`,
+    });
+  };
+
   const handleAutoGenerate = async () => {
     if (!quota.allowed) {
       setNotice({
@@ -357,7 +422,7 @@ export function DashboardPage() {
       return;
     }
 
-    if (questionPool.length === 0) {
+    if (questionPool.length === 0 && selectedQuestions.length === 0) {
       setNotice({
         tone: 'error',
         text: 'No matching questions found in the database for this selection. Add questions in the Admin Panel or scan a photo below.',
@@ -365,19 +430,47 @@ export function DashboardPage() {
       return;
     }
 
-    const scopedCounts: AutoGenerateCounts = {};
+    const pinnedSet = new Set(keepManualSelections ? pinnedQuestionIds : []);
+    const pinnedItems = selectedQuestions.filter((q) => pinnedSet.has(q.id));
+
+    const effectiveRequestedCounts: AutoGenerateCounts = {};
+    const remainingToPickCounts: AutoGenerateCounts = {};
     let totalRequested = 0;
+
     activeSubjectTypes.forEach((t) => {
-      const qty = Math.max(0, Math.floor(counts[t.key] || 0));
-      if (qty > 0) {
-        scopedCounts[t.key] = qty;
-        totalRequested += qty;
+      const poolSample = questionPool.find((q) => q.type === t.key);
+      const perMark = Math.max(0.5, Number(poolSample?.marks) || t.defaultMarks || 1);
+      const rawQty = Math.max(0, Math.floor(counts[t.key] || 0));
+      const targetSecMarks = Number(sectionTargetMarks[t.key]);
+      let desiredQty = rawQty;
+
+      if (Number.isFinite(targetSecMarks) && targetSecMarks > 0) {
+        const minQtyForMarks = Math.max(1, Math.ceil(targetSecMarks / perMark));
+        if (desiredQty === 0 || desiredQty * perMark < targetSecMarks) {
+          desiredQty = minQtyForMarks;
+        }
+      }
+
+      effectiveRequestedCounts[t.key] = desiredQty;
+      totalRequested += desiredQty;
+
+      const pinnedCountOfType = pinnedItems.filter((q) => q.type === t.key).length;
+      const needMore = Math.max(0, desiredQty - pinnedCountOfType);
+      if (needMore > 0) {
+        remainingToPickCounts[t.key] = needMore;
       }
     });
-    if (totalRequested === 0) {
-      setNotice({ tone: 'error', text: 'Enter at least 1 question count to auto-generate a paper.' });
+
+    if (totalRequested === 0 && pinnedItems.length === 0) {
+      setNotice({
+        tone: 'error',
+        text: 'Enter at least 1 question count (or section Marks) to auto-generate a paper.',
+      });
       return;
     }
+
+    // Keep counts state aligned if section Marks bumped a section Qty automatically
+    setCounts((prev) => ({ ...prev, ...effectiveRequestedCounts }));
 
     setGeneratingPaper(true);
     try {
@@ -393,30 +486,43 @@ export function DashboardPage() {
           ? await getChapterRotationIds(selectedSubjectId, targetChapters)
           : new Set<string>();
 
+      const autoSelectedOnly = selectedQuestions.filter((q) => !pinnedSet.has(q.id));
       const excludeSet = new Set<string>([
         ...sharedUsedIds,
         ...previousGeneratedIds,
-        ...selectedQuestions.map((q) => q.id),
+        ...autoSelectedOnly.map((q) => q.id),
       ]);
 
       const orderedTypeKeys = activeSubjectTypes.map((t) => t.key);
+      const poolWithoutPinned = questionPool.filter((q) => !pinnedSet.has(q.id));
       const result = autoGeneratePaperQuestions(
-        questionPool,
-        scopedCounts,
+        poolWithoutPinned,
+        remainingToPickCounts,
         excludeSet,
         orderedTypeKeys
       );
-      if (result.questions.length === 0) {
-        setNotice({ tone: 'error', text: 'No questions matched the requested section types.' });
+
+      // Merge pinned (manually added/scanned/checked) items + newly auto-generated items in section order
+      const typeRank = new Map<string, number>();
+      orderedTypeKeys.forEach((k, idx) => typeRank.set(k, idx));
+      const combinedQuestions = [...pinnedItems, ...result.questions].sort(
+        (a, b) => (typeRank.get(a.type) ?? 999) - (typeRank.get(b.type) ?? 999)
+      );
+
+      if (combinedQuestions.length === 0) {
+        setNotice({
+          tone: 'error',
+          text: 'No questions in this subject/chapter matched the requested section types.',
+        });
         return;
       }
 
-      // Auto-derive "Any X" choice count per section whenever user provided a target section marks value
+      // Auto-derive "Any X" choice count per section only when section total marks EXCEEDS user's section target marks
       const autoAttempts: SectionAttemptCounts = {};
-      Array.from(new Set(result.questions.map((q) => q.type))).forEach((t) => {
+      Array.from(new Set(combinedQuestions.map((q) => q.type))).forEach((t) => {
         const rawTarget = Number(sectionTargetMarks[t]);
         if (!Number.isFinite(rawTarget) || rawTarget <= 0) return;
-        const secItems = result.questions.filter((q) => q.type === t);
+        const secItems = combinedQuestions.filter((q) => q.type === t);
         if (secItems.length < 2) return;
         const perMark = Number(secItems[0]?.marks) || 1;
         if (perMark <= 0) return;
@@ -426,11 +532,12 @@ export function DashboardPage() {
         }
       });
 
-      const newIds = result.questions.map((q) => q.id);
-      setSelectedQuestions(result.questions);
+      const newlyPickedIds = result.questions.map((q) => q.id);
+      const finalMarks = computeTotalMarks(combinedQuestions, autoAttempts);
+      setSelectedQuestions(combinedQuestions);
       setAttemptCounts(autoAttempts);
-      setPreviousGeneratedIds(newIds);
-      setTargetTotalMarks(computeTotalMarks(result.questions, autoAttempts));
+      setPreviousGeneratedIds(newlyPickedIds);
+      setTargetTotalMarks(finalMarks);
 
       // Record newly picked IDs back to shared chapter rotation
       const pickedByChapter = new Map<string, string[]>();
@@ -456,13 +563,18 @@ export function DashboardPage() {
       // Persist paper generation usage count for Free (5/day for 30d) and Basic (60/month) limits
       void recordPaperGeneration();
 
-      const parts: string[] = [`Generated ${result.questions.length} fresh questions.`];
+      const parts: string[] = [
+        `Paper ready: ${combinedQuestions.length} questions (${finalMarks} Marks).`,
+      ];
+      if (pinnedItems.length > 0) {
+        parts.push(`Kept ${pinnedItems.length} manually added/checked item(s).`);
+      }
       if (sharedUsedIds.size > 0 && result.excludedReusedCount === 0) {
-        parts.push(`Avoided ${sharedUsedIds.size} recently used question(s) from this chapter.`);
+        parts.push(`Avoided ${sharedUsedIds.size} recently used question(s).`);
       }
       if (result.excludedReusedCount > 0) {
         parts.push(
-          `${result.excludedReusedCount} item(s) were cycled back because all unique questions were recently used.`
+          `${result.excludedReusedCount} item(s) cycled back because unique questions were used.`
         );
       }
       if (result.shortfalls.length > 0) {
@@ -481,11 +593,14 @@ export function DashboardPage() {
   };
 
   const toggleQuestionSelection = (q: Question) => {
-    setSelectedQuestions((prev) => {
-      const exists = prev.some((item) => item.id === q.id);
-      if (exists) return prev.filter((item) => item.id !== q.id);
-      return [...prev, toSnapshot(q)];
-    });
+    const exists = selectedQuestions.some((item) => item.id === q.id);
+    if (exists) {
+      setSelectedQuestions((prev) => prev.filter((item) => item.id !== q.id));
+      setPinnedQuestionIds((prev) => prev.filter((id) => id !== q.id));
+    } else {
+      setSelectedQuestions((prev) => [...prev, toSnapshot(q)]);
+      setPinnedQuestionIds((prev) => (prev.includes(q.id) ? prev : [...prev, q.id]));
+    }
   };
 
   const moveQuestion = (index: number, direction: -1 | 1) => {
@@ -530,7 +645,11 @@ export function DashboardPage() {
   };
 
   const removeQuestion = (index: number) => {
+    const target = selectedQuestions[index];
     setSelectedQuestions((prev) => prev.filter((_, i) => i !== index));
+    if (target) {
+      setPinnedQuestionIds((prev) => prev.filter((id) => id !== target.id));
+    }
   };
 
   const handleSaveCustomQuestion = async (input: QuestionInput) => {
@@ -547,6 +666,7 @@ export function DashboardPage() {
     };
     setQuestionPool((prev) => [created, ...prev]);
     setSelectedQuestions((prev) => [...prev, toSnapshot(created)]);
+    setPinnedQuestionIds((prev) => [...prev, created.id]);
     setNotice({ tone: 'success', text: 'Custom question saved to database and added to paper.' });
   };
 
@@ -562,6 +682,7 @@ export function DashboardPage() {
     }
     setQuestionPool((prev) => [...res.created, ...prev]);
     setSelectedQuestions((prev) => [...prev, ...res.created.map(toSnapshot)]);
+    setPinnedQuestionIds((prev) => [...prev, ...res.created.map((q) => q.id)]);
     setNotice({
       tone: res.failed > 0 ? 'info' : 'success',
       text: `Extracted & added ${res.created.length} question(s) directly to your paper and saved to database.`,
@@ -1375,78 +1496,135 @@ export function DashboardPage() {
                 </div>
 
                 {/* Auto Generate Bar */}
-                <div className="pt-4 border-t border-slate-200 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3 flex-1">
-                    {activeSubjectTypes.map((typeMeta) => {
-                      const typeKey = typeMeta.key;
-                      return (
-                        <div key={typeKey} className="space-y-1.5">
-                          <label
-                            className="block text-[11px] font-medium text-slate-700 truncate"
-                            title={typeMeta.label}
-                          >
-                            {typeMeta.short}{' '}
-                            <span className="text-slate-400 tabular-nums">
-                              ({poolCountsByType[typeKey] || 0})
-                            </span>
-                          </label>
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              value={counts[typeKey] ?? 0}
-                              onChange={(e) =>
-                                setCounts((prev) => ({
-                                  ...prev,
-                                  [typeKey]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                }))
-                              }
-                              placeholder="Qty"
-                              title="How many questions to print (no limit)"
-                              aria-label={`${typeMeta.short} question count`}
-                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
-                            />
-                            <input
-                              type="number"
-                              min={0}
-                              step={0.5}
-                              value={sectionTargetMarks[typeKey] ?? ''}
-                              onChange={(e) =>
-                                setSectionTargetMarks((prev) => ({
-                                  ...prev,
-                                  [typeKey]: e.target.value,
-                                }))
-                              }
-                              placeholder="Marks"
-                              title="Optional section marks (auto-sets Any X choice)"
-                              aria-label={`${typeMeta.short} target marks`}
-                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#14532D]"
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+                <div className="pt-4 border-t border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-700">
+                      Set <strong>Qty</strong> (or enter section <strong>Marks</strong> directly) — no marks limit:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {pinnedQuestionIds.length > 0 && (
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={keepManualSelections}
+                            onChange={(e) => setKeepManualSelections(e.target.checked)}
+                            className="accent-[#14532D]"
+                          />
+                          <span>Keep my {pinnedQuestionIds.length} added/checked item(s)</span>
+                        </label>
+                      )}
+                      {selectedClassId && selectedSubjectId && (
+                        <button
+                          type="button"
+                          onClick={handleMatchTargetMarks}
+                          className="text-xs font-semibold text-[#14532D] hover:underline whitespace-nowrap"
+                        >
+                          Fill Qty for {targetTotalMarks || 50} Marks
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!selectedClassId || !selectedSubjectId || loadingQuestions || generatingPaper}
-                    onClick={() => void handleAutoGenerate()}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    {generatingPaper ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Shuffle className="w-4 h-4" />
-                    )}
-                    <span>
-                      {generatingPaper
-                        ? 'Generating...'
-                        : previousGeneratedIds.length > 0
-                        ? 'Regenerate Fresh Paper'
-                        : 'Auto Generate Paper'}
-                    </span>
-                  </button>
+                  <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3 flex-1">
+                      {activeSubjectTypes.map((typeMeta) => {
+                        const typeKey = typeMeta.key;
+                        const poolForType = questionPool.filter((q) => q.type === typeKey);
+                        const perMark = Math.max(
+                          0.5,
+                          Number(poolForType[0]?.marks) || typeMeta.defaultMarks || 1
+                        );
+                        return (
+                          <div key={typeKey} className="space-y-1">
+                            <label
+                              className="block text-[11px] font-medium text-slate-700 truncate"
+                              title={typeMeta.label}
+                            >
+                              {typeMeta.short}{' '}
+                              <span className="text-slate-400 tabular-nums">
+                                ({poolCountsByType[typeKey] || 0})
+                              </span>
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div>
+                                <span className="block text-[9.5px] text-slate-400 leading-none mb-0.5">
+                                  Qty
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={counts[typeKey] ?? 0}
+                                  onChange={(e) =>
+                                    setCounts((prev) => ({
+                                      ...prev,
+                                      [typeKey]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                    }))
+                                  }
+                                  placeholder="Qty"
+                                  title="How many questions to pick (no limit)"
+                                  aria-label={`${typeMeta.short} question count`}
+                                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#14532D]"
+                                />
+                              </div>
+                              <div>
+                                <span className="block text-[9.5px] text-slate-400 leading-none mb-0.5">
+                                  Marks
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={0.5}
+                                  value={sectionTargetMarks[typeKey] ?? ''}
+                                  onChange={(e) => {
+                                    const rawVal = e.target.value;
+                                    setSectionTargetMarks((prev) => ({
+                                      ...prev,
+                                      [typeKey]: rawVal,
+                                    }));
+                                    const num = Number(rawVal);
+                                    if (Number.isFinite(num) && num > 0) {
+                                      const neededQty = Math.max(1, Math.ceil(num / perMark));
+                                      setCounts((prev) => {
+                                        const cur = prev[typeKey] ?? 0;
+                                        if (cur === 0 || cur * perMark < num) {
+                                          return { ...prev, [typeKey]: neededQty };
+                                        }
+                                        return prev;
+                                      });
+                                    }
+                                  }}
+                                  placeholder="Marks"
+                                  title="Enter section marks (auto-adjusts Qty or Any X choice)"
+                                  aria-label={`${typeMeta.short} target marks`}
+                                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md tabular-nums bg-slate-50/70 focus:bg-white focus:outline-none focus:border-[#14532D]"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!selectedClassId || !selectedSubjectId || loadingQuestions || generatingPaper}
+                      onClick={() => void handleAutoGenerate()}
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      {generatingPaper ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Shuffle className="w-4 h-4" />
+                      )}
+                      <span>
+                        {generatingPaper
+                          ? 'Generating...'
+                          : previousGeneratedIds.length > 0
+                          ? 'Regenerate Fresh Paper'
+                          : 'Auto Generate Paper'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </>
             )}
@@ -1478,6 +1656,8 @@ export function DashboardPage() {
                     type="button"
                     onClick={() => {
                       setSelectedQuestions([]);
+                      setPinnedQuestionIds([]);
+                      setPreviousGeneratedIds([]);
                       setAttemptCounts({});
                     }}
                     className="text-red-700 hover:underline whitespace-nowrap"
