@@ -1,7 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Loader2, Trash2, Upload, X } from 'lucide-react';
+import { Camera, Check, Eye, EyeOff, KeyRound, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { compressOcrPhoto } from '../lib/imageUtils.ts';
 import type { QuestionInput } from '../lib/dataService.ts';
+import {
+  clearGeminiApiKey,
+  extractQuestionsFromImage,
+  GEMINI_SCANNER_MODEL,
+  getStoredGeminiApiKey,
+  resolveGeminiApiKey,
+  saveGeminiApiKey,
+  type GeminiKeySource,
+} from '../lib/geminiScanner.ts';
 import {
   DEFAULT_QUESTION_TYPES,
   filterTypesForSubject,
@@ -84,6 +93,20 @@ export function ImageQuestionExtractorModal({
   const [error, setError] = useState('');
   const [drafts, setDrafts] = useState<ExtractedDraft[]>([]);
 
+  const [keySource, setKeySource] = useState<GeminiKeySource>('none');
+  const [hasSavedKey, setHasSavedKey] = useState(false);
+  const [showKeyEditor, setShowKeyEditor] = useState(false);
+  const [apiKeyDraft, setApiKeyDraft] = useState('');
+  const [showKeyValue, setShowKeyValue] = useState(false);
+  const [keyNotice, setKeyNotice] = useState('');
+
+  const syncKeyState = () => {
+    const resolved = resolveGeminiApiKey();
+    setKeySource(resolved.source);
+    setHasSavedKey(Boolean(getStoredGeminiApiKey()));
+    return resolved;
+  };
+
   const resolvedTypes = useMemo(
     () => (questionTypes && questionTypes.length > 0 ? questionTypes : DEFAULT_QUESTION_TYPES),
     [questionTypes]
@@ -107,9 +130,14 @@ export function ImageQuestionExtractorModal({
   useEffect(() => {
     if (!open) return;
     setError('');
+    setKeyNotice('');
     setDrafts([]);
     setPreviewUrl('');
     setImageBase64('');
+    const resolved = syncKeyState();
+    setShowKeyEditor(resolved.source === 'none');
+    setApiKeyDraft('');
+    setShowKeyValue(false);
     const cId = defaultClassId || classes[0]?.id || '';
     const sMatch =
       subjects.find((s) => s.id === defaultSubjectId && s.classId === cId) ||
@@ -155,13 +183,46 @@ export function ImageQuestionExtractorModal({
     }
   };
 
+  const handleSaveApiKey = () => {
+    setError('');
+    setKeyNotice('');
+    try {
+      saveGeminiApiKey(apiKeyDraft);
+      setApiKeyDraft('');
+      setShowKeyEditor(false);
+      setShowKeyValue(false);
+      syncKeyState();
+      setKeyNotice(`Gemini API key saved in this browser (${GEMINI_SCANNER_MODEL}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save Gemini API key.');
+    }
+  };
+
+  const handleClearApiKey = () => {
+    clearGeminiApiKey();
+    setApiKeyDraft('');
+    setKeyNotice('Saved browser API key cleared.');
+    const resolved = syncKeyState();
+    if (resolved.source === 'none') {
+      setShowKeyEditor(true);
+    }
+  };
+
   const handleExtract = async () => {
     if (!imageBase64) {
       setError('Please upload a question photo first.');
       return;
     }
 
+    const resolved = syncKeyState();
+    if (resolved.source === 'none') {
+      setShowKeyEditor(true);
+      setError('Please enter and save your Gemini API key above before extracting questions.');
+      return;
+    }
+
     setError('');
+    setKeyNotice('');
     setExtracting(true);
     try {
       const selectedClassName = classes.find((c) => c.id === classId)?.name || '';
@@ -177,72 +238,17 @@ export function ImageQuestionExtractorModal({
         defaultMarks: t.defaultMarks,
       }));
 
-      const res = await fetch('/api/extract-questions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType,
-          className: selectedClassName,
-          subjectName: selectedSubjectName,
-          chapterName: selectedChapterLabel,
-          typeHint,
-          languageHint,
-          availableTypes: availableTypesPayload,
-        }),
+      const list = await extractQuestionsFromImage({
+        imageBase64,
+        mimeType,
+        className: selectedClassName,
+        subjectName: selectedSubjectName,
+        chapterName: selectedChapterLabel,
+        typeHint,
+        languageHint,
+        availableTypes: availableTypesPayload,
       });
 
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      const isJson = contentType.includes('application/json');
-
-      type ExtractedApiItem = {
-        type: QuestionType;
-        language: LanguageMode;
-        questionText: string;
-        questionTextUr?: string;
-        options?: string[];
-        correctOptionIndex?: number;
-        answerText?: string;
-        marks: number;
-        difficulty: DifficultyLevel;
-      };
-      type ExtractedApiPayload = {
-        questions?: ExtractedApiItem[];
-        error?: string;
-      };
-
-      const payload: ExtractedApiPayload = isJson ? ((await res.json()) as ExtractedApiPayload) : {};
-
-      if (!res.ok) {
-        if (res.status === 413) {
-          throw new Error('This photo is too large to upload. Try a smaller or cropped image.');
-        }
-        if ((res.status === 404 || res.status === 405) && !payload.error) {
-          throw new Error(
-            'Image scanner server route (/api/extract-questions) is not available on this live host. Use AI Studio Publish or attach a backend server (Cloud Run / Firebase Functions).'
-          );
-        }
-        throw new Error(
-          payload.error || `Could not extract questions (HTTP ${res.status}). Please try again.`
-        );
-      }
-
-      if (!isJson) {
-        if (contentType.includes('text/html')) {
-          throw new Error(
-            'Image scanner API (/api/extract-questions) is not running on this live host (static hosting like Firebase Hosting or GitHub Pages only serves the web page). Use AI Studio Publish or connect a backend server (Cloud Run / Firebase Functions).'
-          );
-        }
-        throw new Error(
-          `Unexpected response from the image scanner server (HTTP ${res.status}). Please try again.`
-        );
-      }
-
-      if (payload.error) {
-        throw new Error(payload.error);
-      }
-
-      const list = payload.questions || [];
       if (list.length === 0) {
         setError('No readable questions were detected. Try a clearer, brighter photo.');
         setDrafts([]);
@@ -354,6 +360,105 @@ export function ImageQuestionExtractorModal({
         </div>
 
         <div className="overflow-y-auto p-5 space-y-5 flex-1">
+          {/* Direct Browser Gemini API Key Controls (always visible Change / Clear API Key button) */}
+          <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-slate-700 min-w-0">
+                <KeyRound className="w-3.5 h-3.5 text-[#14532D] shrink-0" />
+                <span className="truncate">
+                  {keySource === 'localStorage' && (
+                    <>
+                      Using <strong>saved browser key</strong> ({GEMINI_SCANNER_MODEL})
+                    </>
+                  )}
+                  {keySource === 'env' && (
+                    <>
+                      Using <strong>VITE_GEMINI_API_KEY</strong> ({GEMINI_SCANNER_MODEL})
+                    </>
+                  )}
+                  {keySource === 'none' && (
+                    <span className="text-amber-800 font-medium">
+                      No Gemini API key configured ({GEMINI_SCANNER_MODEL})
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowKeyEditor((prev) => !prev);
+                  setKeyNotice('');
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-100 transition-colors whitespace-nowrap"
+              >
+                <KeyRound className="w-3 h-3" />
+                <span>Change / Clear API Key</span>
+              </button>
+            </div>
+
+            {keyNotice && (
+              <p className="text-[11px] text-emerald-800 font-medium">{keyNotice}</p>
+            )}
+
+            {showKeyEditor && (
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <p className="text-[11px] text-slate-600">
+                  Enter your Gemini API key. It is stored only in this browser&apos;s localStorage and sent directly to Gemini ({GEMINI_SCANNER_MODEL}) — never to any server, Netlify, or Firebase Function.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <input
+                      type={showKeyValue ? 'text' : 'password'}
+                      value={apiKeyDraft}
+                      onChange={(e) => setApiKeyDraft(e.target.value)}
+                      placeholder="Paste Gemini API key (AIza...)"
+                      className="w-full pr-9 pl-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:border-[#14532D]"
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKeyValue((prev) => !prev)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                      aria-label={showKeyValue ? 'Hide API key' : 'Show API key'}
+                    >
+                      {showKeyValue ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveApiKey}
+                    disabled={!apiKeyDraft.trim()}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Save Key
+                  </button>
+                  {hasSavedKey && (
+                    <button
+                      type="button"
+                      onClick={handleClearApiKey}
+                      className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 whitespace-nowrap"
+                    >
+                      Clear Saved Key
+                    </button>
+                  )}
+                  {keySource !== 'none' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowKeyEditor(false);
+                        setApiKeyDraft('');
+                      }}
+                      className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           {error && (
             <div className="px-3.5 py-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-md">
               {error}
