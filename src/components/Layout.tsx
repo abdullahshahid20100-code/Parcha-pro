@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
+import { PWAInstallSidebarButton } from './PWAInstallUI.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
 
@@ -88,6 +89,7 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
       </nav>
 
       <div className="p-4 border-t border-slate-200 shrink-0 space-y-3">
+        <PWAInstallSidebarButton onAction={() => setMobileOpen(false)} />
         {branding?.schoolName && (
           <div className="flex items-center gap-2.5">
             {isValidLogoSrc(branding.logoDataUrl) && (

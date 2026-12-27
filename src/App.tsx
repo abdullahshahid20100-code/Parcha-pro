@@ -3,7 +3,12 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { DeviceLimitGate } from './components/DeviceLimitGate.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import {
+  OfflineIndicator,
+  PWALaunchPrompt,
+} from './components/PWAInstallUI.tsx';
 import { AuthProvider, useAuth } from './contexts/AuthContext.tsx';
+import { PWAProvider } from './contexts/PWAContext.tsx';
 import { AdminPage } from './pages/AdminPage.tsx';
 import { AuthPage } from './pages/AuthPage.tsx';
 import { BrandingPage } from './pages/BrandingPage.tsx';
@@ -34,55 +39,59 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/login" element={<AuthPage />} />
-            <Route
-              path="/dashboard"
-              element={
-                <ProtectedRoute>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/saved-papers"
-              element={
-                <ProtectedRoute>
-                  <SavedPapersPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/branding"
-              element={
-                <ProtectedRoute>
-                  <BrandingPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/plans"
-              element={
-                <ProtectedRoute>
-                  <PlansPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin"
-              element={
-                <ProtectedRoute>
-                  <AdminPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </BrowserRouter>
-      </AuthProvider>
+      <PWAProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/login" element={<AuthPage />} />
+              <Route
+                path="/dashboard"
+                element={
+                  <ProtectedRoute>
+                    <DashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/saved-papers"
+                element={
+                  <ProtectedRoute>
+                    <SavedPapersPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/branding"
+                element={
+                  <ProtectedRoute>
+                    <BrandingPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/plans"
+                element={
+                  <ProtectedRoute>
+                    <PlansPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin"
+                element={
+                  <ProtectedRoute>
+                    <AdminPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+            <PWALaunchPrompt />
+            <OfflineIndicator />
+          </BrowserRouter>
+        </AuthProvider>
+      </PWAProvider>
     </ErrorBoundary>
   );
 }
