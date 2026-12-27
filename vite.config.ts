@@ -7,7 +7,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
-    base: '/Parcha-pro/',
+    base: '/',
     plugins: [
       react(),
       tailwindcss(),
