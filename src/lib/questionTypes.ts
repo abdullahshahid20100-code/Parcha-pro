@@ -55,7 +55,7 @@ export const DEFAULT_QUESTION_TYPES: CustomQuestionType[] = [
     paperHeading: 'English Grammar & Composition',
     paperHeadingUr: 'انگریزی گرامر',
     languageScope: 'en',
-    subjectKeywords: 'english, grammar',
+    subjectKeywords: 'english',
     defaultMarks: 2,
     orderIndex: 40,
     isActive: true,
@@ -70,7 +70,7 @@ export const DEFAULT_QUESTION_TYPES: CustomQuestionType[] = [
     paperHeading: 'Urdu Grammar & Composition',
     paperHeadingUr: 'اردو قواعد و انشا',
     languageScope: 'ur',
-    subjectKeywords: 'urdu, اردو, grammar, قواعد, qawaid',
+    subjectKeywords: 'urdu, اردو',
     defaultMarks: 2,
     orderIndex: 50,
     isActive: true,
@@ -317,10 +317,10 @@ function getSmartFallbackTokens(typeConfig: CustomQuestionType): string[] | null
     return ISLAMIC_SUBJECT_TOKENS;
   }
   if (typeConfig.key === 'grammar_en') {
-    return ['english', 'grammar'];
+    return ['english'];
   }
   if (typeConfig.key === 'grammar_ur') {
-    return ['urdu', 'اردو', 'grammar', 'قواعد', 'qawaid'];
+    return ['urdu', 'اردو'];
   }
   if (/\b(tashreeh|ashaar|ghazal|nazam|sabaq|markazi)\b/.test(combined) || /تشریح|اشعار|غزل|نظم|سبق/.test(combined)) {
     return URDU_LIT_SUBJECT_TOKENS;
@@ -343,14 +343,33 @@ export function matchesSubjectForType(
 ): boolean {
   if (!subject) return true;
   const effLang = resolveEffectiveSubjectLanguage(subject);
+  const subjName = (subject.name || '').toLowerCase();
+  const isEnglishSubject =
+    (subjName.includes('english') || /\beng\b/.test(subjName)) &&
+    !subjName.includes('urdu') &&
+    !subjName.includes('اردو');
+  const isUrduSubject =
+    (subjName.includes('urdu') || subjName.includes('اردو')) &&
+    !subjName.includes('english');
+
+  // Hard guard: English Grammar ONLY with English; Urdu Grammar ONLY with Urdu
+  const combinedType = `${typeConfig.key || ''} ${typeConfig.label || ''} ${typeConfig.short || ''}`.toLowerCase();
+  const isEnglishGrammarType =
+    typeConfig.key === 'grammar_en' ||
+    /english\s*grammar|en\s*grammar|انگریزی\s*گرامر/.test(combinedType);
+  const isUrduGrammarType =
+    typeConfig.key === 'grammar_ur' ||
+    /urdu\s*grammar|ur\s*grammar|اردو\s*(گرامر|قواعد)/.test(combinedType);
+
+  if (isEnglishGrammarType) return isEnglishSubject;
+  if (isUrduGrammarType) return isUrduSubject;
+
   if (effLang === 'ur' && typeConfig.languageScope === 'en') return false;
   if (effLang === 'en' && typeConfig.languageScope === 'ur') return false;
 
-  const subjName = (subject.name || '').toLowerCase();
-  const isPureEnglishSubject = subjName.includes('english') && !subjName.includes('urdu') && !subjName.includes('quran') && !subjName.includes('islami');
+  const isPureEnglishSubject = isEnglishSubject && !subjName.includes('quran') && !subjName.includes('islami');
 
   // Hard guard: Quranic / Ayat types never belong on English subjects
-  const combinedType = `${typeConfig.key || ''} ${typeConfig.label || ''}`.toLowerCase();
   const isIslamicType =
     /\b(ayat|ayats|ayah|surah|hadith|hadees|tarjuma|quran)\b/.test(combinedType) ||
     /آیات|آیت|حدیث|ترجمہ|قرآن/.test(combinedType);
