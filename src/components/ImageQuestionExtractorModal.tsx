@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, Eye, EyeOff, KeyRound, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { compressOcrPhoto } from '../lib/imageUtils.ts';
-import type { QuestionInput } from '../lib/dataService.ts';
+import {
+  clearSharedAiKey,
+  saveSharedAiKey,
+  type QuestionInput,
+} from '../lib/dataService.ts';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   clearGeminiApiKey,
@@ -9,8 +13,7 @@ import {
   GEMINI_SCANNER_MODEL,
   getStoredGeminiApiKey,
   MissingBrowserKeyError,
-  resolveGeminiApiKey,
-  saveGeminiApiKey,
+  resolveGeminiApiKeyAsync,
   type GeminiKeySource,
 } from '../lib/geminiScanner.ts';
 import {
@@ -77,7 +80,7 @@ export function ImageQuestionExtractorModal({
   allowVisibilityToggle = false,
   commitLabel,
 }: ImageQuestionExtractorModalProps) {
-  const { isAdmin } = useAuth();
+  const { user, isAdmin } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [classId, setClassId] = useState(defaultClassId);
@@ -98,15 +101,16 @@ export function ImageQuestionExtractorModal({
 
   const [keySource, setKeySource] = useState<GeminiKeySource>('none');
   const [hasSavedKey, setHasSavedKey] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
   const [showKeyEditor, setShowKeyEditor] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [showKeyValue, setShowKeyValue] = useState(false);
   const [keyNotice, setKeyNotice] = useState('');
 
-  const syncKeyState = () => {
-    const resolved = resolveGeminiApiKey();
+  const syncKeyState = async (forceRefresh = false) => {
+    const resolved = await resolveGeminiApiKeyAsync({ forceRefresh });
     setKeySource(resolved.source);
-    setHasSavedKey(Boolean(getStoredGeminiApiKey()));
+    setHasSavedKey(resolved.source === 'shared' || Boolean(getStoredGeminiApiKey()));
     return resolved;
   };
 
@@ -137,7 +141,9 @@ export function ImageQuestionExtractorModal({
     setDrafts([]);
     setPreviewUrl('');
     setImageBase64('');
-    const resolved = syncKeyState();
+    if (isAdmin) {
+      void syncKeyState();
+    }
     setShowKeyEditor(false);
     setApiKeyDraft('');
     setShowKeyValue(false);
@@ -186,28 +192,46 @@ export function ImageQuestionExtractorModal({
     }
   };
 
-  const handleSaveApiKey = () => {
+  const handleSaveApiKey = async () => {
+    if (!user?.uid) return;
     setError('');
     setKeyNotice('');
+    setSavingKey(true);
     try {
-      saveGeminiApiKey(apiKeyDraft);
+      await saveSharedAiKey(user.uid, apiKeyDraft, GEMINI_SCANNER_MODEL);
       setApiKeyDraft('');
       setShowKeyEditor(false);
       setShowKeyValue(false);
-      syncKeyState();
-      setKeyNotice(`Gemini API key saved in this browser (${GEMINI_SCANNER_MODEL}).`);
+      await syncKeyState(true);
+      setKeyNotice(
+        `Shared Gemini API key saved for ALL signed-in users (${GEMINI_SCANNER_MODEL}).`
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save Gemini API key.');
+      setError(err instanceof Error ? err.message : 'Could not save shared Gemini API key.');
+    } finally {
+      setSavingKey(false);
     }
   };
 
-  const handleClearApiKey = () => {
-    clearGeminiApiKey();
-    setApiKeyDraft('');
-    setKeyNotice('Saved browser API key cleared.');
-    const resolved = syncKeyState();
-    if (resolved.source === 'none') {
-      setShowKeyEditor(true);
+  const handleClearApiKey = async () => {
+    setError('');
+    setKeyNotice('');
+    setSavingKey(true);
+    try {
+      if (keySource === 'shared') {
+        await clearSharedAiKey();
+      }
+      clearGeminiApiKey();
+      setApiKeyDraft('');
+      setKeyNotice('Saved API key cleared.');
+      const resolved = await syncKeyState(true);
+      if (resolved.source === 'none') {
+        setShowKeyEditor(true);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear API key.');
+    } finally {
+      setSavingKey(false);
     }
   };
 
@@ -372,6 +396,11 @@ export function ImageQuestionExtractorModal({
               <div className="flex items-center gap-2 text-xs text-slate-700 min-w-0">
                 <KeyRound className="w-3.5 h-3.5 text-[#14532D] shrink-0" />
                 <span className="truncate">
+                  {keySource === 'shared' && (
+                    <>
+                      Using <strong>shared Admin key (all users)</strong> ({GEMINI_SCANNER_MODEL})
+                    </>
+                  )}
                   {keySource === 'localStorage' && (
                     <>
                       Using <strong>saved browser key</strong> ({GEMINI_SCANNER_MODEL})
@@ -384,7 +413,7 @@ export function ImageQuestionExtractorModal({
                   )}
                   {keySource === 'none' && (
                     <span className="text-slate-600">
-                      Ready ({GEMINI_SCANNER_MODEL}) — add a browser key if running on static Firebase Hosting
+                      Ready ({GEMINI_SCANNER_MODEL}) — paste a shared key here or in Admin Panel → AI Settings
                     </span>
                   )}
                 </span>
@@ -410,7 +439,7 @@ export function ImageQuestionExtractorModal({
             {showKeyEditor && (
               <div className="space-y-2 pt-2 border-t border-slate-200">
                 <p className="text-[11px] text-slate-600">
-                  Your key is stored only in this browser&apos;s localStorage and used automatically for direct Gemini scanning ({GEMINI_SCANNER_MODEL}) on static hosts like Firebase Hosting.
+                  Saved securely in Firestore (<code className="font-mono">appConfig/aiSettings</code>) so both <strong>SparkAI</strong> and <strong>Image Scanner</strong> work for ALL signed-in users across devices on live hosting.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative flex-1 min-w-[200px]">
@@ -433,19 +462,21 @@ export function ImageQuestionExtractorModal({
                   </div>
                   <button
                     type="button"
-                    onClick={handleSaveApiKey}
-                    disabled={!apiKeyDraft.trim()}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+                    onClick={() => void handleSaveApiKey()}
+                    disabled={!apiKeyDraft.trim() || savingKey}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
                   >
-                    Save Key
+                    {savingKey && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Save for All Users</span>
                   </button>
                   {hasSavedKey && (
                     <button
                       type="button"
-                      onClick={handleClearApiKey}
-                      className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 whitespace-nowrap"
+                      disabled={savingKey}
+                      onClick={() => void handleClearApiKey()}
+                      className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-50 whitespace-nowrap"
                     >
-                      Clear Saved Key
+                      {keySource === 'shared' ? 'Clear Shared Key' : 'Clear Saved Key'}
                     </button>
                   )}
                   {keySource !== 'none' && (

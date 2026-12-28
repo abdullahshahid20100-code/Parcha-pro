@@ -231,3 +231,9 @@ export interface ModerationAlert {
   createdAt?: Timestamp;
 }
 
+export interface AiSettingsConfig {
+  geminiApiKey: string;
+  model?: string;
+  updatedBy: string;
+  updatedAt?: Timestamp;
+}

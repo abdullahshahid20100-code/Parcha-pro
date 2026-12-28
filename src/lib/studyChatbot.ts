@@ -1,7 +1,7 @@
 import {
   GEMINI_SCANNER_MODEL,
   MissingBrowserKeyError,
-  resolveGeminiApiKey,
+  resolveGeminiApiKeyAsync,
 } from './geminiScanner.ts';
 
 export type ChatLanguageMode = 'auto' | 'en' | 'ur';
@@ -323,10 +323,10 @@ export async function sendStudyChatMessage(params: SendStudyChatParams): Promise
   }
 
   // 2) Fallback to direct browser Gemini REST API on static hosts (Firebase Hosting)
-  const { key: apiKey } = resolveGeminiApiKey();
+  const { key: apiKey } = await resolveGeminiApiKeyAsync();
   if (!apiKey) {
     throw new MissingBrowserKeyError(
-      'No Gemini API key found for browser chat. Click "API Key" above to enter and save your Gemini API key.'
+      'No shared Gemini API key is configured yet. An admin can paste one in Admin Panel → AI Settings to enable SparkAI for all signed-in users.'
     );
   }
 

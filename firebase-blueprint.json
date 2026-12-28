@@ -254,6 +254,18 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderUid", "senderEmail", "senderName", "senderRole", "source", "messageText", "matchedTerms", "severity", "isRead", "createdAt"]
+    },
+    "AiSettings": {
+      "title": "AiSettings",
+      "description": "Shared Gemini API key settings managed by admins so all signed-in users can use SparkAI and the Image Scanner on static hosts.",
+      "type": "object",
+      "properties": {
+        "geminiApiKey": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "model": { "type": "string", "maxLength": 80 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["geminiApiKey", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -320,6 +332,10 @@
     "/moderationAlerts/{alertId}": {
       "schema": { "$ref": "#/entities/ModerationAlert" },
       "description": "Flagged profanity/abuse alerts from SparkAI visible only to admins."
+    },
+    "/appConfig/{docId}": {
+      "schema": { "$ref": "#/entities/AiSettings" },
+      "description": "Shared application AI settings (aiSettings doc) readable by signed-in users and writable only by admins."
     }
   }
 }

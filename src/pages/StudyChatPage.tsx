@@ -22,19 +22,20 @@ import { Layout } from '../components/Layout.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   appendChatMessage,
+  clearSharedAiKey,
   createChatSession,
   createModerationAlert,
   deleteChatSession,
   listChatMessages,
   listChatSessions,
+  saveSharedAiKey,
 } from '../lib/dataService.ts';
 import {
   clearGeminiApiKey,
   GEMINI_SCANNER_MODEL,
   getStoredGeminiApiKey,
   MissingBrowserKeyError,
-  resolveGeminiApiKey,
-  saveGeminiApiKey,
+  resolveGeminiApiKeyAsync,
   type GeminiKeySource,
 } from '../lib/geminiScanner.ts';
 import { compressOcrPhoto } from '../lib/imageUtils.ts';
@@ -213,21 +214,24 @@ export function StudyChatPage() {
 
   const [keySource, setKeySource] = useState<GeminiKeySource>('none');
   const [hasSavedKey, setHasSavedKey] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
   const [showKeyEditor, setShowKeyEditor] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [showKeyValue, setShowKeyValue] = useState(false);
   const [keyNotice, setKeyNotice] = useState('');
 
-  const syncKeyState = () => {
-    const resolved = resolveGeminiApiKey();
+  const syncKeyState = useCallback(async (forceRefresh = false) => {
+    const resolved = await resolveGeminiApiKeyAsync({ forceRefresh });
     setKeySource(resolved.source);
-    setHasSavedKey(Boolean(getStoredGeminiApiKey()));
+    setHasSavedKey(resolved.source === 'shared' || Boolean(getStoredGeminiApiKey()));
     return resolved;
-  };
+  }, []);
 
   useEffect(() => {
-    syncKeyState();
-  }, []);
+    if (isAdmin) {
+      void syncKeyState();
+    }
+  }, [isAdmin, syncKeyState]);
 
   const refreshSessions = useCallback(async () => {
     if (!user?.uid) return;
@@ -317,26 +321,44 @@ export function StudyChatPage() {
     setStagedImagePreview('');
   };
 
-  const handleSaveApiKey = () => {
+  const handleSaveApiKey = async () => {
+    if (!user?.uid) return;
     setError('');
     setKeyNotice('');
+    setSavingKey(true);
     try {
-      saveGeminiApiKey(apiKeyDraft);
+      await saveSharedAiKey(user.uid, apiKeyDraft, GEMINI_SCANNER_MODEL);
       setApiKeyDraft('');
       setShowKeyEditor(false);
       setShowKeyValue(false);
-      syncKeyState();
-      setKeyNotice(`Gemini API key saved in this browser (${GEMINI_SCANNER_MODEL}).`);
+      await syncKeyState(true);
+      setKeyNotice(
+        `Shared Gemini API key saved for ALL signed-in users (${GEMINI_SCANNER_MODEL}).`
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save API key.');
+      setError(err instanceof Error ? err.message : 'Could not save shared API key.');
+    } finally {
+      setSavingKey(false);
     }
   };
 
-  const handleClearApiKey = () => {
-    clearGeminiApiKey();
-    setApiKeyDraft('');
-    setKeyNotice('Saved browser API key cleared.');
-    syncKeyState();
+  const handleClearApiKey = async () => {
+    setError('');
+    setKeyNotice('');
+    setSavingKey(true);
+    try {
+      if (keySource === 'shared') {
+        await clearSharedAiKey();
+      }
+      clearGeminiApiKey();
+      setApiKeyDraft('');
+      setKeyNotice('Saved API key cleared.');
+      await syncKeyState(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear API key.');
+    } finally {
+      setSavingKey(false);
+    }
   };
 
   const sendMessage = async (overrideText?: string) => {
@@ -662,11 +684,13 @@ export function StudyChatPage() {
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 space-y-2 shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
                 <span>
-                  {keySource === 'localStorage'
+                  {keySource === 'shared'
+                    ? `Using shared Admin key for ALL signed-in users (${GEMINI_SCANNER_MODEL})`
+                    : keySource === 'localStorage'
                     ? `Using saved browser key (${GEMINI_SCANNER_MODEL})`
                     : keySource === 'env'
                     ? `Using VITE_GEMINI_API_KEY (${GEMINI_SCANNER_MODEL})`
-                    : `Optional for static hosts (Firebase Hosting): save your Gemini API key`}
+                    : `Save one shared Gemini API key for ALL signed-in users (SparkAI + Scanner)`}
                 </span>
                 <button
                   type="button"
@@ -698,19 +722,21 @@ export function StudyChatPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleSaveApiKey}
-                  disabled={!apiKeyDraft.trim()}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50"
+                  onClick={() => void handleSaveApiKey()}
+                  disabled={!apiKeyDraft.trim() || savingKey}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50"
                 >
-                  Save Key
+                  {savingKey && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>Save Key</span>
                 </button>
                 {hasSavedKey && (
                   <button
                     type="button"
-                    onClick={handleClearApiKey}
-                    className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50"
+                    disabled={savingKey}
+                    onClick={() => void handleClearApiKey()}
+                    className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-50"
                   >
-                    Clear Saved Key
+                    {keySource === 'shared' ? 'Clear Shared Key' : 'Clear Saved Key'}
                   </button>
                 )}
               </div>

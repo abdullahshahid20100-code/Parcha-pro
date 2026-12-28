@@ -261,7 +261,13 @@ export function FloatingStudyChat() {
       setMessages((prev) => [...prev, { id: `fa-${Date.now()}`, role: 'assistant', text: reply }]);
     } catch (err) {
       if (err instanceof MissingBrowserKeyError) {
-        setError('Study Chat is temporarily unavailable right now. Please try again shortly.');
+        setError(
+          !user
+            ? 'Please sign in with any email to use SparkAI.'
+            : isAdmin
+            ? 'No shared Gemini API key set yet. Paste it in Admin Panel → AI Settings.'
+            : 'SparkAI is temporarily unavailable right now. Please try again shortly.'
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Could not get a reply right now.');
       }

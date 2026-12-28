@@ -6,6 +6,9 @@ import {
   Camera,
   Check,
   Download,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Pencil,
@@ -25,6 +28,7 @@ import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   bulkImportQuestions,
   clearAllUserDevices,
+  clearSharedAiKey,
   createChapter,
   createClass,
   createQuestion,
@@ -35,6 +39,7 @@ import {
   deleteQuestion,
   deleteQuestionType,
   deleteSubject,
+  getSharedAiSettingsMeta,
   listAllSchoolBranding,
   listAllUserUsage,
   listChapters,
@@ -47,6 +52,7 @@ import {
   listUserDevices,
   markAllModerationAlertsRead,
   saveQuestionType,
+  saveSharedAiKey,
   setModerationAlertRead,
   setUserPlan,
   subscribeModerationAlerts,
@@ -56,6 +62,7 @@ import {
   updateSubject,
   type QuestionInput,
 } from '../lib/dataService.ts';
+import { GEMINI_SCANNER_MODEL } from '../lib/geminiScanner.ts';
 import { isUrduScript } from '../lib/studyChatbot.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
@@ -92,7 +99,7 @@ import type {
   UserUsage,
 } from '../types/index.ts';
 
-type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users' | 'alerts';
+type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users' | 'alerts' | 'ai';
 
 function formatFirestoreDate(value?: { toDate?: () => Date }): string {
   if (!value || typeof value.toDate !== 'function') return '—';
@@ -148,6 +155,16 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [alertFilter, setAlertFilter] = useState<'all' | 'unread'>('all');
   const [refreshingAlerts, setRefreshingAlerts] = useState(false);
   const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
+  const [aiKeyMeta, setAiKeyMeta] = useState<{
+    configured: boolean;
+    maskedKey: string;
+    model: string;
+    updatedAt?: { toDate?: () => Date };
+  }>({ configured: false, maskedKey: '', model: '' });
+  const [loadingAiMeta, setLoadingAiMeta] = useState(false);
+  const [aiKeyDraft, setAiKeyDraft] = useState('');
+  const [showAiKey, setShowAiKey] = useState(false);
+  const [savingAiKey, setSavingAiKey] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   // Class form
@@ -412,6 +429,60 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
     } finally {
       setBusyAlertId(null);
+    }
+  };
+
+  const loadAiSettingsMeta = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingAiMeta(true);
+    try {
+      const meta = await getSharedAiSettingsMeta();
+      setAiKeyMeta(meta);
+    } finally {
+      setLoadingAiMeta(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isAdmin && user?.uid) {
+      void loadAiSettingsMeta();
+    }
+  }, [isAdmin, user?.uid, loadAiSettingsMeta]);
+
+  const handleSaveSharedAiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.uid || !isAdmin) return;
+    setNotice(null);
+    setSavingAiKey(true);
+    try {
+      await saveSharedAiKey(user.uid, aiKeyDraft, GEMINI_SCANNER_MODEL);
+      setAiKeyDraft('');
+      setShowAiKey(false);
+      await loadAiSettingsMeta();
+      setNotice({
+        tone: 'success',
+        text: 'Shared Gemini API key saved! SparkAI and Image Scanner now work for ALL signed-in users across all devices.',
+      });
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setSavingAiKey(false);
+    }
+  };
+
+  const handleClearSharedAiKey = async () => {
+    if (!isAdmin) return;
+    setNotice(null);
+    setSavingAiKey(true);
+    try {
+      await clearSharedAiKey();
+      setAiKeyDraft('');
+      setAiKeyMeta({ configured: false, maskedKey: '', model: '' });
+      setNotice({ tone: 'success', text: 'Shared Gemini API key cleared.' });
+    } catch (err) {
+      setNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setSavingAiKey(false);
     }
   };
 
@@ -989,6 +1060,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     { k: 'import', label: 'Bulk Import' },
                     { k: 'users', label: `Users (${userRows.length})` },
                     { k: 'alerts', label: 'Alerts' },
+                    { k: 'ai', label: 'AI Settings' },
                   ] as const
                 ).map((t) => (
                   <button
@@ -1003,11 +1075,15 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                   >
                     {t.k === 'users' && <Users className="w-3.5 h-3.5" />}
                     {t.k === 'alerts' && <Bell className={`w-3.5 h-3.5 ${unreadAlertsCount > 0 ? 'text-red-600' : ''}`} />}
+                    {t.k === 'ai' && <KeyRound className={`w-3.5 h-3.5 ${aiKeyMeta.configured ? 'text-[#14532D]' : ''}`} />}
                     <span>{t.label}</span>
                     {t.k === 'alerts' && unreadAlertsCount > 0 && (
                       <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
                         {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
                       </span>
+                    )}
+                    {t.k === 'ai' && aiKeyMeta.configured && (
+                      <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" title="Shared key active" />
                     )}
                   </button>
                 ))}
@@ -2541,6 +2617,160 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                   })}
                 </div>
               )}
+            </div>
+          </section>
+        )}
+
+        {tab === 'ai' && (
+          <section className="max-w-3xl space-y-5">
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#14532D]" />
+                    <span>Shared AI API Key (All Signed-In Users)</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Paste one Gemini API key here. Both <strong>SparkAI Chatbot</strong> and the{' '}
+                    <strong>AI Image-to-Paper Scanner</strong> will automatically work for every user
+                    who logs in with any email on any device — including live Firebase Hosting.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingAiMeta || !isAdmin}
+                  onClick={() => void loadAiSettingsMeta()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingAiMeta ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              <div className="p-5 space-y-5">
+                {!isAdmin ? (
+                  <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-4 py-3">
+                    Only verified admin accounts can view or update the shared AI API key.
+                  </p>
+                ) : (
+                  <>
+                    {/* Current Status */}
+                    <div
+                      className={`rounded-md border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+                        aiKeyMeta.configured
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold flex items-center gap-2">
+                          <span
+                            className={`inline-block w-2 h-2 rounded-full ${
+                              aiKeyMeta.configured ? 'bg-emerald-600' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span>
+                            {aiKeyMeta.configured
+                              ? 'Shared key is ACTIVE for all signed-in users'
+                              : 'No shared key configured yet'}
+                          </span>
+                        </p>
+                        {aiKeyMeta.configured && (
+                          <p className="text-[11px] text-emerald-900/90 font-mono">
+                            Key: {aiKeyMeta.maskedKey}
+                            {aiKeyMeta.model ? ` · Model: ${aiKeyMeta.model}` : ''}
+                            {aiKeyMeta.updatedAt
+                              ? ` · Updated ${formatFirestoreDate(aiKeyMeta.updatedAt)}`
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                      {aiKeyMeta.configured && (
+                        <button
+                          type="button"
+                          disabled={savingAiKey}
+                          onClick={() => void handleClearSharedAiKey()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Clear Shared Key</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Save / Replace Key Form */}
+                    <form onSubmit={(e) => void handleSaveSharedAiKey(e)} className="space-y-3">
+                      <label className="block text-xs font-semibold text-slate-800">
+                        {aiKeyMeta.configured ? 'Replace Shared Gemini API Key' : 'Paste Gemini API Key'}
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <input
+                            type={showAiKey ? 'text' : 'password'}
+                            required
+                            value={aiKeyDraft}
+                            onChange={(e) => setAiKeyDraft(e.target.value)}
+                            placeholder="AIzaSy..."
+                            autoComplete="off"
+                            className="w-full pl-3 pr-10 py-2.5 text-sm font-mono border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#14532D]/20 focus:border-[#14532D]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowAiKey((prev) => !prev)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900"
+                            aria-label={showAiKey ? 'Hide API key' : 'Show API key'}
+                          >
+                            {showAiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={savingAiKey || aiKeyDraft.trim().length < 10}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {savingAiKey ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                          <span>Save Key for All Users</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Stored in Firestore at <code className="font-mono">appConfig/aiSettings</code>.
+                        Normal users never see this panel or the key editor buttons in the UI.
+                      </p>
+                    </form>
+
+                    {/* Honest Security Guidance */}
+                    <div className="rounded-md border border-amber-200 bg-amber-50/70 p-4 space-y-1.5 text-xs text-amber-950">
+                      <p className="font-semibold flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span>Important Security Tip (Restrict Your Key)</span>
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-amber-900">
+                        Because Firebase Hosting serves a static frontend without a backend proxy,
+                        signed-in users&apos; browsers fetch this key to call Gemini directly (so a
+                        technical user could inspect it in browser DevTools). Protect your quota in{' '}
+                        <strong>Google Cloud Console → APIs &amp; Services → Credentials</strong> by
+                        adding:
+                      </p>
+                      <ul className="list-disc pl-5 text-[11px] space-y-0.5 text-amber-900">
+                        <li>
+                          <strong>Application restriction (HTTP referrers):</strong>{' '}
+                          <code className="font-mono">https://tactical-fin-11ttq.web.app/*</code>{' '}
+                          and{' '}
+                          <code className="font-mono">https://tactical-fin-11ttq.firebaseapp.com/*</code>
+                        </li>
+                        <li>
+                          <strong>API restriction:</strong> Allow only{' '}
+                          <strong>Generative Language API</strong>.
+                        </li>
+                      </ul>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </section>
         )}

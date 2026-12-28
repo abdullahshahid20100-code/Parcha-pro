@@ -1,3 +1,4 @@
+import { getSharedAiKey } from './dataService.ts';
 import type { DifficultyLevel, LanguageMode, QuestionType } from '../types/index.ts';
 
 export const GEMINI_SCANNER_MODEL = 'gemini-3.5-flash-lite';
@@ -10,7 +11,7 @@ const GEMINI_GENERATE_ENDPOINT =
 const RETRY_DELAYS_MS = [1000, 2500];
 const REQUEST_TIMEOUT_MS = 25000;
 
-export type GeminiKeySource = 'localStorage' | 'env' | 'none';
+export type GeminiKeySource = 'shared' | 'localStorage' | 'env' | 'none';
 
 export interface ResolvedGeminiKey {
   key: string;
@@ -106,6 +107,16 @@ export function resolveGeminiApiKey(): ResolvedGeminiKey {
     return { key: envKey, source: 'env' };
   }
   return { key: '', source: 'none' };
+}
+
+export async function resolveGeminiApiKeyAsync(
+  options?: { forceRefresh?: boolean }
+): Promise<ResolvedGeminiKey> {
+  const sharedKey = await getSharedAiKey(Boolean(options?.forceRefresh));
+  if (sharedKey) {
+    return { key: sharedKey, source: 'shared' };
+  }
+  return resolveGeminiApiKey();
 }
 
 export function saveGeminiApiKey(rawKey: string): string {
@@ -520,12 +531,12 @@ async function extractDirectlyFromBrowser(
   allowedTypesMap: Map<string, AvailableTypeSpec>,
   typeCatalogSummary: string
 ): Promise<ExtractedQuestionItem[]> {
-  // Always read the API key once from localStorage first, then VITE_GEMINI_API_KEY.
-  // Never overwrite or clear the saved key on any error response.
-  const { key: apiKey } = resolveGeminiApiKey();
+  // Resolve shared admin key (Firestore appConfig/aiSettings) first, then localStorage, then VITE_GEMINI_API_KEY.
+  // Never overwrite or clear any saved key on error responses.
+  const { key: apiKey } = await resolveGeminiApiKeyAsync();
   if (!apiKey) {
     throw new MissingBrowserKeyError(
-      'No Gemini API key found for browser scanning. Enter and save your Gemini API key above to scan questions on this host.'
+      'No shared Gemini API key is configured yet. An admin can paste one in Admin Panel → AI Settings to enable scanning for all signed-in users.'
     );
   }
 

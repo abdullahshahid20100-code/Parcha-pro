@@ -289,6 +289,15 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidAiSettings(data) {
+      return data.keys().hasAll(['geminiApiKey', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['geminiApiKey', 'model', 'updatedBy', 'updatedAt']) &&
+        data.geminiApiKey is string && data.geminiApiKey.size() >= 10 && data.geminiApiKey.size() <= 300 &&
+        isSafeOptionalString(data, 'model', 80) &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // /admins/{userId}
     // -------------------------------------------------------------------------
@@ -689,6 +698,26 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt']);
       allow delete: if isAdmin() && isValidId(alertId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /appConfig/{docId} — Shared AI settings (Signed-in get, Admin write only)
+    // -------------------------------------------------------------------------
+    match /appConfig/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && docId == 'aiSettings';
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(docId) && docId == 'aiSettings' &&
+        isValidAiSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() && isValidId(docId) && docId == 'aiSettings' &&
+        isValidAiSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['geminiApiKey', 'model', 'updatedBy', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(docId) && docId == 'aiSettings' && isAdmin();
     }
   }
 }

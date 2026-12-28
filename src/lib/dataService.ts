@@ -22,6 +22,7 @@ import { PLAN_DURATION_MS } from './plans.ts';
 import { isValidQuestionTypeKey, slugifyQuestionTypeKey } from './questionTypes.ts';
 import {
   type AcademicClass,
+  type AiSettingsConfig,
   type Chapter,
   type ChatLanguageMode,
   type ChatMessageRecord,
@@ -46,7 +47,7 @@ import {
   type UserProfile,
   type UserUsage,
 } from '../types/index.ts';
-import { db, handleFirestoreError, OperationType } from './firebase.ts';
+import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
 
 // Helper to sort timestamps descending safely
 function tsMillis(t?: { toMillis?: () => number }): number {
@@ -1363,3 +1364,121 @@ export async function deleteModerationAlert(alertId: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Shared AI Settings (Admin-managed Gemini API key in appConfig/aiSettings)
+// -----------------------------------------------------------------------------
+const AI_SETTINGS_COLLECTION = 'appConfig';
+const AI_SETTINGS_DOC_ID = 'aiSettings';
+const SHARED_KEY_CACHE_TTL_MS = 2 * 60 * 1000;
+const SHARED_KEY_EMPTY_TTL_MS = 10 * 1000;
+
+let sharedAiKeyCache: { uid: string; key: string; fetchedAt: number } | null = null;
+
+export function clearSharedAiKeyCache(): void {
+  sharedAiKeyCache = null;
+}
+
+export function maskApiKey(key: string): string {
+  const trimmed = key.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 10) return '••••••••';
+  return `${trimmed.slice(0, 6)}••••••${trimmed.slice(-4)}`;
+}
+
+export async function getSharedAiKey(forceRefresh = false): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return '';
+
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    sharedAiKeyCache &&
+    sharedAiKeyCache.uid === currentUser.uid
+  ) {
+    const ttl = sharedAiKeyCache.key ? SHARED_KEY_CACHE_TTL_MS : SHARED_KEY_EMPTY_TTL_MS;
+    if (now - sharedAiKeyCache.fetchedAt < ttl) {
+      return sharedAiKeyCache.key;
+    }
+  }
+
+  try {
+    const snap = await getDoc(doc(db, AI_SETTINGS_COLLECTION, AI_SETTINGS_DOC_ID));
+    if (!snap.exists()) {
+      sharedAiKeyCache = { uid: currentUser.uid, key: '', fetchedAt: now };
+      return '';
+    }
+    const data = snap.data() as Partial<AiSettingsConfig>;
+    const key = typeof data.geminiApiKey === 'string' ? data.geminiApiKey.trim() : '';
+    sharedAiKeyCache = { uid: currentUser.uid, key, fetchedAt: now };
+    return key;
+  } catch {
+    // Gracefully fall back to localStorage / VITE_GEMINI_API_KEY if rules aren't deployed or offline
+    return '';
+  }
+}
+
+export async function getSharedAiSettingsMeta(): Promise<{
+  configured: boolean;
+  maskedKey: string;
+  model: string;
+  updatedAt?: Timestamp;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return { configured: false, maskedKey: '', model: '' };
+  }
+  try {
+    const snap = await getDoc(doc(db, AI_SETTINGS_COLLECTION, AI_SETTINGS_DOC_ID));
+    if (!snap.exists()) {
+      sharedAiKeyCache = { uid: currentUser.uid, key: '', fetchedAt: Date.now() };
+      return { configured: false, maskedKey: '', model: '' };
+    }
+    const data = snap.data() as Partial<AiSettingsConfig>;
+    const key = typeof data.geminiApiKey === 'string' ? data.geminiApiKey.trim() : '';
+    sharedAiKeyCache = { uid: currentUser.uid, key, fetchedAt: Date.now() };
+    return {
+      configured: Boolean(key),
+      maskedKey: maskApiKey(key),
+      model: typeof data.model === 'string' ? data.model : '',
+      updatedAt: data.updatedAt,
+    };
+  } catch {
+    return { configured: false, maskedKey: '', model: '' };
+  }
+}
+
+export async function saveSharedAiKey(
+  adminUid: string,
+  rawKey: string,
+  model = 'gemini-3.5-flash-lite'
+): Promise<string> {
+  const trimmed = rawKey.trim();
+  if (trimmed.length < 10 || trimmed.length > 300) {
+    throw new Error('Please paste a valid Gemini API key (10–300 characters).');
+  }
+  const path = `${AI_SETTINGS_COLLECTION}/${AI_SETTINGS_DOC_ID}`;
+  try {
+    await setDoc(doc(db, AI_SETTINGS_COLLECTION, AI_SETTINGS_DOC_ID), {
+      geminiApiKey: trimmed,
+      model: model.trim().slice(0, 80),
+      updatedBy: adminUid,
+      updatedAt: serverTimestamp(),
+    });
+    sharedAiKeyCache = { uid: adminUid, key: trimmed, fetchedAt: Date.now() };
+    return trimmed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function clearSharedAiKey(): Promise<void> {
+  const path = `${AI_SETTINGS_COLLECTION}/${AI_SETTINGS_DOC_ID}`;
+  try {
+    await deleteDoc(doc(db, AI_SETTINGS_COLLECTION, AI_SETTINGS_DOC_ID));
+    clearSharedAiKeyCache();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
