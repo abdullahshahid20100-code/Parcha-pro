@@ -17,14 +17,22 @@ export interface SendStudyChatParams {
   mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
   languageMode: ChatLanguageMode;
   classLevel?: string;
+  onChunk?: (accumulatedText: string) => void;
 }
 
 const SERVER_CHAT_ENDPOINT = '/api/study-chat';
 const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const GEMINI_GENERATE_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
-const RETRY_DELAYS_MS = [1000, 2500];
-const REQUEST_TIMEOUT_MS = 30000;
+const GEMINI_STREAM_GENERATE_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse';
+const BACKEND_TIMEOUT_MS = 25000;
+const REQUEST_TIMEOUT_MS = 12000;
+const RETRY_DELAYS_MS = [400];
+
+// Session-level endpoint caching so static hosts (Firebase Hosting) skip dead routes instantly
+let cachedBackendUnavailable = false;
+let cachedInteractionsUnsupported = false;
 
 export function isUrduScript(text: string): boolean {
   if (!text) return false;
@@ -102,23 +110,23 @@ function buildSystemInstruction(languageMode: ChatLanguageMode, classLevel?: str
     langRule,
     'When a photo is attached (textbook page, handwritten math problem, MCQ sheet, diagram, Urdu passage, or Quranic Ayat), carefully read the image and solve or explain every asked question step by step.',
     'Format answers cleanly with short headings, bullet points, numbered steps, and **bold** key answers. Use clean plain Unicode math symbols (like ×, ÷, √, ², ½) instead of raw LaTeX dollars.',
-    'Be polite, direct, accurate, and concise. Never invent facts if an image is blurry — politely ask for a clearer photo if something is unreadable.',
+    'Be fast, polite, direct, accurate, and concise. Give straight answers without unnecessary filler unless the user asks for full detail. Never invent facts if an image is blurry — politely ask for a clearer photo if something is unreadable.',
   ]
     .filter(Boolean)
     .join(' ');
 }
 
 function buildConversationPrompt(messages: StudyChatTurn[], hasImage: boolean): string {
-  const recent = messages.slice(-12);
+  const recent = messages.slice(-6);
   const last = recent[recent.length - 1];
   const earlier = recent.slice(0, -1);
 
   const parts: string[] = [];
   if (earlier.length > 0) {
-    parts.push('Previous conversation context:');
+    parts.push('Recent chat context:');
     earlier.forEach((m) => {
-      const label = m.role === 'user' ? 'Student' : 'Tutor';
-      parts.push(`${label}: ${m.text.slice(0, 1200)}`);
+      const label = m.role === 'user' ? 'Student' : 'SparkAI';
+      parts.push(`${label}: ${m.text.slice(0, 600)}`);
     });
     parts.push('');
   }
@@ -126,7 +134,7 @@ function buildConversationPrompt(messages: StudyChatTurn[], hasImage: boolean): 
     const fallbackQ = hasImage
       ? 'Please read this image carefully and solve or explain what is shown step by step.'
       : '';
-    parts.push(`Student's current question: ${(last.text || fallbackQ).slice(0, 3000)}`);
+    parts.push(`Student's question: ${(last.text || fallbackQ).slice(0, 1500)}`);
   }
   return parts.join('\n');
 }
@@ -178,32 +186,111 @@ function extractInteractionText(data: Record<string, unknown>): string {
   return '';
 }
 
+async function readSseStream(
+  res: Response,
+  extractDelta: (json: Record<string, unknown>) => { delta?: string; error?: string },
+  onChunk?: (accumulatedText: string) => void
+): Promise<string> {
+  if (!res.body) {
+    throw new Error('Streaming response body unavailable.');
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let accumulated = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let sepIndex: number;
+    while ((sepIndex = buffer.indexOf('\n')) !== -1) {
+      const rawLine = buffer.slice(0, sepIndex).trim();
+      buffer = buffer.slice(sepIndex + 1);
+      if (!rawLine.startsWith('data:')) continue;
+      const dataStr = rawLine.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(dataStr) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      const { delta, error } = extractDelta(parsed);
+      if (error) {
+        throw new Error(error);
+      }
+      if (delta) {
+        accumulated += delta;
+        if (onChunk) onChunk(accumulated);
+      }
+    }
+  }
+
+  return accumulated.trim();
+}
+
 async function tryAppBackendChat(
   params: SendStudyChatParams,
   cleanBase64: string
 ): Promise<{ available: true; reply: string } | { available: false }> {
+  if (cachedBackendUnavailable) {
+    return { available: false };
+  }
+
+  const wantsStream = Boolean(params.onChunk);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS);
+
   let res: Response;
   try {
     res = await fetch(SERVER_CHAT_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        messages: params.messages.slice(-12),
+        messages: params.messages.slice(-6),
         imageBase64: cleanBase64 || undefined,
         mimeType: cleanBase64 ? params.mimeType : undefined,
         languageMode: params.languageMode,
         classLevel: params.classLevel || '',
+        stream: wantsStream,
       }),
+      signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
+    window.clearTimeout(timer);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('SparkAI took too long to respond. Please try again.');
+    }
     return { available: false };
   }
 
+  window.clearTimeout(timer);
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const isJson = contentType.includes('application/json');
 
+  // Handle SSE streaming response from server.ts
+  if (res.ok && contentType.includes('text/event-stream')) {
+    const streamed = await readSseStream(
+      res,
+      (json) => ({
+        delta: typeof json.delta === 'string' ? json.delta : undefined,
+        error: typeof json.error === 'string' ? json.error : undefined,
+      }),
+      params.onChunk
+    );
+    if (!streamed) {
+      throw new Error('Tutor returned an empty reply. Please rephrase your question and try again.');
+    }
+    return { available: true, reply: streamed };
+  }
+
+  const isJson = contentType.includes('application/json');
   if (!isJson) {
     if (res.status === 404 || res.status === 405 || contentType.includes('text/html')) {
+      cachedBackendUnavailable = true;
       return { available: false };
     }
     throw new Error(`Unexpected response from study chat server (HTTP ${res.status}).`);
@@ -216,6 +303,7 @@ async function tryAppBackendChat(
       res.status === 503 &&
       (payload.error || '').toLowerCase().includes('gemini_api_key is not configured')
     ) {
+      cachedBackendUnavailable = true;
       return { available: false };
     }
     if (res.status === 413) {
@@ -233,11 +321,91 @@ async function tryAppBackendChat(
   return { available: true, reply: payload.reply.trim() };
 }
 
+async function tryDirectStreamGenerate(
+  apiKey: string,
+  body: Record<string, unknown>,
+  onChunk?: (accumulatedText: string) => void
+): Promise<{ ok: true; reply: string } | { ok: false; status: number; message: string }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS + 6000);
+
+  let res: Response;
+  try {
+    res = await fetch(GEMINI_STREAM_GENERATE_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    window.clearTimeout(timer);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { ok: false, status: 504, message: 'Request timed out.' };
+    }
+    return { ok: false, status: 0, message: 'Network error reaching Gemini API.' };
+  }
+
+  if (!res.ok) {
+    window.clearTimeout(timer);
+    const raw = await res.text().catch(() => '');
+    let msg = `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      if (parsed.error?.message) msg = parsed.error.message;
+    } catch {
+      // keep default message
+    }
+    return { ok: false, status: res.status, message: msg };
+  }
+
+  try {
+    const reply = await readSseStream(
+      res,
+      (json) => {
+        const errObj = json.error as { message?: unknown } | undefined;
+        if (errObj?.message) {
+          return { error: String(errObj.message) };
+        }
+        const candidates = Array.isArray(json.candidates)
+          ? (json.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }>)
+          : [];
+        const parts = candidates[0]?.content?.parts || [];
+        const delta = parts
+          .map((p) => (typeof p.text === 'string' ? p.text : ''))
+          .join('');
+        return { delta: delta || undefined };
+      },
+      onChunk
+    );
+    window.clearTimeout(timer);
+    if (!reply) {
+      return { ok: false, status: 502, message: 'Empty streaming response.' };
+    }
+    return { ok: true, reply };
+  } catch (err) {
+    window.clearTimeout(timer);
+    return {
+      ok: false,
+      status: 502,
+      message: err instanceof Error ? err.message : 'Stream interrupted.',
+    };
+  }
+}
+
 async function callDirectEndpoint(
   endpoint: string,
   apiKey: string,
   body: Record<string, unknown>
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; unsupportedPath: boolean }> {
+): Promise<{
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown>;
+  unsupportedPath: boolean;
+  timedOut?: boolean;
+}> {
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
     if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1]);
 
@@ -258,9 +426,14 @@ async function callDirectEndpoint(
     } catch (err) {
       window.clearTimeout(timer);
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
-      if (isAbort && attempt < RETRY_DELAYS_MS.length) continue;
       if (isAbort) {
-        throw new Error(`Request to ${GEMINI_SCANNER_MODEL} timed out. Please try again.`);
+        return {
+          ok: false,
+          status: 504,
+          data: { error: { message: 'Request timed out.' } },
+          unsupportedPath: false,
+          timedOut: true,
+        };
       }
       throw new Error('Network error reaching Gemini API. Check your internet connection.');
     } finally {
@@ -293,9 +466,7 @@ async function callDirectEndpoint(
       }
       if (isTransientError(res.status, errStatus, errMsg)) {
         if (attempt < RETRY_DELAYS_MS.length) continue;
-        throw new Error(
-          `${GEMINI_SCANNER_MODEL} is temporarily experiencing high demand (HTTP ${res.status}). Please try again shortly.`
-        );
+        return { ok: false, status: res.status, data: parsed, unsupportedPath: false };
       }
       if (isAuthError(res.status, errStatus, errMsg)) {
         throw new Error(
@@ -308,7 +479,12 @@ async function callDirectEndpoint(
     return { ok: true, status: res.status, data: parsed, unsupportedPath: false };
   }
 
-  throw new Error(`${GEMINI_SCANNER_MODEL} is temporarily unavailable. Please try again shortly.`);
+  return {
+    ok: false,
+    status: 503,
+    data: { error: { message: `${GEMINI_SCANNER_MODEL} is temporarily unavailable.` } },
+    unsupportedPath: false,
+  };
 }
 
 export async function sendStudyChatMessage(params: SendStudyChatParams): Promise<string> {
@@ -316,13 +492,14 @@ export async function sendStudyChatMessage(params: SendStudyChatParams): Promise
     .replace(/^data:image\/[a-zA-Z+]+;base64,/, '')
     .trim();
 
-  // 1) Try built-in server route first (AI Studio preview & published app)
+  // 1) Try built-in server route first (AI Studio preview & published app).
+  // Once detected as missing on static hosts (Firebase Hosting), it is skipped immediately.
   const serverAttempt = await tryAppBackendChat(params, cleanBase64);
   if (serverAttempt.available) {
     return serverAttempt.reply;
   }
 
-  // 2) Fallback to direct browser Gemini REST API on static hosts (Firebase Hosting)
+  // 2) Direct browser Gemini REST API on static hosts (Firebase Hosting)
   const { key: apiKey } = await resolveGeminiApiKeyAsync();
   if (!apiKey) {
     throw new MissingBrowserKeyError(
@@ -333,58 +510,86 @@ export async function sendStudyChatMessage(params: SendStudyChatParams): Promise
   const systemInstruction = buildSystemInstruction(params.languageMode, params.classLevel);
   const promptText = buildConversationPrompt(params.messages, Boolean(cleanBase64));
 
-  const intInputs: Array<Record<string, unknown>> = [];
+  const genParts: Array<Record<string, unknown>> = [];
   if (cleanBase64 && params.mimeType) {
-    intInputs.push({ type: 'image', mime_type: params.mimeType, data: cleanBase64 });
+    genParts.push({ inlineData: { mimeType: params.mimeType, data: cleanBase64 } });
   }
-  intInputs.push({ type: 'text', text: promptText });
+  genParts.push({ text: promptText });
 
-  const intResult = await callDirectEndpoint(GEMINI_INTERACTIONS_ENDPOINT, apiKey, {
-    model: GEMINI_SCANNER_MODEL,
-    system_instruction: systemInstruction,
-    input: intInputs,
-    generation_config: { thinking_level: 'minimal' },
-    store: false,
-  });
+  const generateBody: Record<string, unknown> = {
+    systemInstruction: { parts: [{ text: systemInstruction }] },
+    contents: [{ role: 'user', parts: genParts }],
+    generationConfig: { temperature: 0.4 },
+  };
 
-  if (intResult.ok) {
-    const reply = extractInteractionText(intResult.data);
+  // Prefer streaming generateContent directly on static hosts for instant first-token speed
+  if (params.onChunk) {
+    const streamRes = await tryDirectStreamGenerate(apiKey, generateBody, params.onChunk);
+    if (streamRes.ok) {
+      return streamRes.reply;
+    }
+    if (isAuthError(streamRes.status, '', streamRes.message)) {
+      throw new Error(
+        `Invalid or unauthorized Gemini API key (HTTP ${streamRes.status}): ${streamRes.message}. Your saved key was kept unchanged.`
+      );
+    }
+    if (isQuotaError(streamRes.status, '', streamRes.message)) {
+      throw new Error(
+        `Gemini quota limit reached (HTTP ${streamRes.status}). Please wait a moment and try again. Your saved key was kept unchanged.`
+      );
+    }
+  }
+
+  // Try official Interactions endpoint unless already known unsupported on this key/host
+  if (!cachedInteractionsUnsupported) {
+    const intInputs: Array<Record<string, unknown>> = [];
+    if (cleanBase64 && params.mimeType) {
+      intInputs.push({ type: 'image', mime_type: params.mimeType, data: cleanBase64 });
+    }
+    intInputs.push({ type: 'text', text: promptText });
+
+    const intResult = await callDirectEndpoint(GEMINI_INTERACTIONS_ENDPOINT, apiKey, {
+      model: GEMINI_SCANNER_MODEL,
+      system_instruction: systemInstruction,
+      input: intInputs,
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+    });
+
+    if (intResult.ok) {
+      const reply = extractInteractionText(intResult.data);
+      if (!reply) {
+        throw new Error('Tutor returned an empty reply. Please try again.');
+      }
+      return reply;
+    }
+
+    if (intResult.unsupportedPath || intResult.status === 404) {
+      cachedInteractionsUnsupported = true;
+    }
+  }
+
+  // Fast fallback to non-streaming generateContent
+  const genResult = await callDirectEndpoint(GEMINI_GENERATE_ENDPOINT, apiKey, generateBody);
+  if (genResult.ok) {
+    const candidates = Array.isArray(genResult.data.candidates)
+      ? (genResult.data.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }>)
+      : [];
+    const reply = (candidates[0]?.content?.parts || [])
+      .map((p) => (typeof p.text === 'string' ? p.text : ''))
+      .join('')
+      .trim();
     if (!reply) {
       throw new Error('Tutor returned an empty reply. Please try again.');
     }
     return reply;
   }
 
-  if (intResult.unsupportedPath || intResult.status === 404) {
-    const genParts: Array<Record<string, unknown>> = [];
-    if (cleanBase64 && params.mimeType) {
-      genParts.push({ inlineData: { mimeType: params.mimeType, data: cleanBase64 } });
-    }
-    genParts.push({ text: promptText });
-
-    const genResult = await callDirectEndpoint(GEMINI_GENERATE_ENDPOINT, apiKey, {
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents: [{ role: 'user', parts: genParts }],
-      generationConfig: { temperature: 0.4 },
-    });
-
-    if (genResult.ok) {
-      const candidates = Array.isArray(genResult.data.candidates)
-        ? (genResult.data.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }>)
-        : [];
-      const reply = (candidates[0]?.content?.parts || [])
-        .map((p) => (typeof p.text === 'string' ? p.text : ''))
-        .join('')
-        .trim();
-      if (!reply) {
-        throw new Error('Tutor returned an empty reply. Please try again.');
-      }
-      return reply;
-    }
-    const genErr = (genResult.data.error || {}) as { message?: unknown };
-    throw new Error(`Gemini API error (HTTP ${genResult.status}): ${String(genErr.message || 'Request failed')}`);
+  const genErr = (genResult.data.error || {}) as { message?: unknown };
+  if (genResult.timedOut) {
+    throw new Error('SparkAI took too long to reply. Please try again in a moment.');
   }
-
-  const intErr = (intResult.data.error || {}) as { message?: unknown };
-  throw new Error(`Gemini API error (HTTP ${intResult.status}): ${String(intErr.message || 'Request failed')}`);
+  throw new Error(
+    `Gemini API error (HTTP ${genResult.status}): ${String(genErr.message || 'Request failed')}`
+  );
 }

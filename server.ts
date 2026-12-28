@@ -562,18 +562,19 @@ async function startServer() {
         return;
       }
 
-      const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-12) : [];
+      const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-6) : [];
       const cleanedMessages = rawMessages
         .filter((m: unknown): m is { role?: unknown; text?: unknown } => Boolean(m && typeof m === 'object'))
         .map((m: { role?: unknown; text?: unknown }) => ({
           role: m.role === 'assistant' ? 'assistant' : 'user',
-          text: String(m.text || '').trim().slice(0, 3000),
+          text: String(m.text || '').trim().slice(0, 1500),
         }))
         .filter((m: { role: string; text: string }) => Boolean(m.text));
 
       const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
       const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
       const hasImage = Boolean(rawBase64);
+      const wantsStream = req.body?.stream === true;
 
       if (hasImage && !ALLOWED_IMAGE_MIMES.has(mimeType)) {
         res.status(400).json({ error: 'Unsupported image format. Upload JPG, PNG, or WebP.' });
@@ -620,7 +621,7 @@ async function startServer() {
         langRule,
         'When a photo is attached (textbook page, handwritten math problem, MCQ sheet, diagram, Urdu passage, or Quranic Ayat), carefully read the image and solve or explain every asked question step by step.',
         'Format answers cleanly with short headings, bullet points, numbered steps, and **bold** key answers. Use clean plain Unicode math symbols (like ×, ÷, √, ², ½) instead of raw LaTeX dollars.',
-        'Be polite, direct, accurate, and concise. Never invent facts if an image is blurry — politely ask for a clearer photo if something is unreadable.',
+        'Be fast, polite, direct, accurate, and concise. Give straight answers without unnecessary filler unless the user asks for full detail. Never invent facts if an image is blurry — politely ask for a clearer photo if something is unreadable.',
       ]
         .filter(Boolean)
         .join(' ');
@@ -629,14 +630,14 @@ async function startServer() {
       const earlierMsgs = cleanedMessages.slice(0, -1);
       const promptParts: string[] = [];
       if (earlierMsgs.length > 0) {
-        promptParts.push('Previous conversation context:');
+        promptParts.push('Recent chat context:');
         earlierMsgs.forEach((m: { role: string; text: string }) => {
-          promptParts.push(`${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.text.slice(0, 1200)}`);
+          promptParts.push(`${m.role === 'user' ? 'Student' : 'SparkAI'}: ${m.text.slice(0, 600)}`);
         });
         promptParts.push('');
       }
       promptParts.push(
-        `Student's current question: ${
+        `Student's question: ${
           lastMsg?.text || 'Please read this image carefully and solve or explain it step by step.'
         }`
       );
@@ -690,10 +691,97 @@ async function startServer() {
         timeoutMs: number;
         retryDelaysMs: number[];
       }> = [
-        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 20000, retryDelaysMs: [1000, 2500] },
-        { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 20000, retryDelaysMs: [1000] },
-        { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 25000, retryDelaysMs: [] },
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 12000, retryDelaysMs: [400] },
+        { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 12000, retryDelaysMs: [] },
+        { model: 'gemini-4-hydrogen', thinkingLevel: 'low', timeoutMs: 15000, retryDelaysMs: [] },
       ];
+
+      // SSE Streaming path for instant word-by-word replies
+      if (wantsStream) {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+
+        const writeEvent = (payload: Record<string, unknown>) => {
+          if (!res.writableEnded) {
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          }
+        };
+
+        let sentAnyText = false;
+        let lastErr: unknown = null;
+
+        try {
+          for (let planIdx = 0; planIdx < modelPlan.length; planIdx += 1) {
+            const plan = modelPlan[planIdx];
+            try {
+              const stream = await geminiClient.interactions.create(
+                {
+                  model: plan.model,
+                  system_instruction: systemInstruction,
+                  input: inputParts,
+                  generation_config: { thinking_level: plan.thinkingLevel },
+                  stream: true,
+                  store: false,
+                },
+                { timeout: plan.timeoutMs, maxRetries: 0 }
+              );
+
+              for await (const event of stream) {
+                if (
+                  event.event_type === 'step.delta' &&
+                  event.delta.type === 'text' &&
+                  event.delta.text
+                ) {
+                  sentAnyText = true;
+                  writeEvent({ delta: event.delta.text });
+                }
+              }
+
+              if (sentAnyText) {
+                writeEvent({ done: true });
+                res.end();
+                return;
+              }
+            } catch (err) {
+              lastErr = err;
+              if (sentAnyText) {
+                // Stream already started delivering text; stop cleanly instead of restarting another model
+                writeEvent({ done: true });
+                res.end();
+                return;
+              }
+              const statusCode = extractStatusCode(err);
+              if (statusCode === 401 || statusCode === 403) {
+                throw err;
+              }
+              // Fall through to next model immediately
+            }
+          }
+
+          if (!sentAnyText) {
+            throw lastErr instanceof Error
+              ? lastErr
+              : new Error('SparkAI is temporarily unavailable.');
+          }
+        } catch (err) {
+          const statusCode = extractStatusCode(err);
+          const message = err instanceof Error ? err.message : 'Could not answer right now.';
+          console.error('Study chat stream error:', message);
+          const userMsg = isQuotaErr(statusCode, message)
+            ? 'AI quota limit reached. Please wait a moment and try again.'
+            : isTransientErr(statusCode, message)
+            ? 'AI service is busy right now. Please try again in a few seconds.'
+            : statusCode === 401 || statusCode === 403
+            ? 'Invalid or unauthorized GEMINI_API_KEY. Please check Settings > Secrets.'
+            : `Could not answer right now (${message.slice(0, 120)}).`;
+          writeEvent({ error: userMsg });
+          res.end();
+          return;
+        }
+      }
 
       try {
         let interaction: { output_text?: string } | null = null;

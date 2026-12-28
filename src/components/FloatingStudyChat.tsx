@@ -251,14 +251,37 @@ export function FloatingStudyChat() {
       });
     }
 
+    const assistantMsgId = `fa-${Date.now()}`;
+    let streamMessageAdded = false;
+
     try {
       const reply = await sendStudyChatMessage({
         messages: nextHistory,
         imageBase64: sendBase64,
         mimeType: sendMime,
         languageMode: 'auto',
+        onChunk: (accumulatedText) => {
+          if (!accumulatedText) return;
+          if (!streamMessageAdded) {
+            streamMessageAdded = true;
+            setMessages((prev) => [
+              ...prev,
+              { id: assistantMsgId, role: 'assistant', text: accumulatedText },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantMsgId ? { ...m, text: accumulatedText } : m))
+            );
+          }
+        },
       });
-      setMessages((prev) => [...prev, { id: `fa-${Date.now()}`, role: 'assistant', text: reply }]);
+      if (!streamMessageAdded) {
+        setMessages((prev) => [...prev, { id: assistantMsgId, role: 'assistant', text: reply }]);
+      } else {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantMsgId ? { ...m, text: reply } : m))
+        );
+      }
     } catch (err) {
       if (err instanceof MissingBrowserKeyError) {
         setError(

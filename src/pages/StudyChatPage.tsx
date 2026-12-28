@@ -419,20 +419,21 @@ export function StudyChatPage() {
       }
     }
 
-    // Ensure a Firestore chat session exists and persist the user turn
-    let sessionId = activeSessionId;
-    if (user?.uid) {
+    // Run Firestore session creation & user-message save in parallel so the AI request starts immediately
+    const persistUserTurnPromise: Promise<string | null> = (async () => {
+      if (!user?.uid) return null;
+      let sid = activeSessionId;
       try {
-        if (!sessionId) {
-          sessionId = await createChatSession(user.uid, {
+        if (!sid) {
+          sid = await createChatSession(user.uid, {
             title: displayPrompt.replace(/\s+/g, ' ').slice(0, 60) || 'New Chat',
             languageMode: 'auto',
             classLevel: '',
             firstPreview: displayPrompt,
           });
-          setActiveSessionId(sessionId);
+          setActiveSessionId(sid);
         }
-        await appendChatMessage(user.uid, sessionId, {
+        await appendChatMessage(user.uid, sid, {
           role: 'user',
           text: displayPrompt,
           hasImage: hasImg,
@@ -441,10 +442,14 @@ export function StudyChatPage() {
           classLevel: '',
         });
         void refreshSessions();
+        return sid;
       } catch {
-        // Don't block AI reply if persistence write fails
+        return sid;
       }
-    }
+    })();
+
+    const assistantMsgId = `a-${Date.now()}`;
+    let streamMessageAdded = false;
 
     try {
       const reply = await sendStudyChatMessage({
@@ -453,32 +458,60 @@ export function StudyChatPage() {
         mimeType: sendMime,
         languageMode: 'auto',
         classLevel: '',
+        onChunk: (accumulatedText) => {
+          if (!accumulatedText) return;
+          if (!streamMessageAdded) {
+            streamMessageAdded = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: assistantMsgId,
+                role: 'assistant',
+                text: accumulatedText,
+                createdAt: Date.now(),
+              },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantMsgId ? { ...m, text: accumulatedText } : m))
+            );
+          }
+        },
       });
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text: reply,
-          createdAt: Date.now(),
-        },
-      ]);
-
-      if (user?.uid && sessionId) {
-        try {
-          await appendChatMessage(user.uid, sessionId, {
+      if (!streamMessageAdded) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
             role: 'assistant',
             text: reply,
-            hasImage: false,
-            nextMessageCount: baseCount + 2,
-            languageMode: 'auto',
-            classLevel: '',
-          });
-          void refreshSessions();
-        } catch {
-          // ignore
-        }
+            createdAt: Date.now(),
+          },
+        ]);
+      } else {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantMsgId ? { ...m, text: reply } : m))
+        );
+      }
+
+      if (user?.uid) {
+        void persistUserTurnPromise.then(async (sid) => {
+          if (!sid) return;
+          try {
+            await appendChatMessage(user.uid, sid, {
+              role: 'assistant',
+              text: reply,
+              hasImage: false,
+              nextMessageCount: baseCount + 2,
+              languageMode: 'auto',
+              classLevel: '',
+            });
+            void refreshSessions();
+          } catch {
+            // ignore
+          }
+        });
       }
     } catch (err) {
       if (err instanceof MissingBrowserKeyError) {
