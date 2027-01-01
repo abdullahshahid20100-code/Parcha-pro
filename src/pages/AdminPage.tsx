@@ -11,6 +11,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Megaphone,
   Pencil,
   Plus,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
+import { AdminNotificationsPanel } from '../components/AdminNotificationsPanel.tsx';
 import { AdminPasscodeGate } from '../components/AdminPasscodeGate.tsx';
 import { AdminQuestionBank } from '../components/AdminQuestionBank.tsx';
 import { ImageQuestionExtractorModal } from '../components/ImageQuestionExtractorModal.tsx';
@@ -53,6 +55,7 @@ import {
   saveSharedAiKey,
   setModerationAlertRead,
   setUserPlan,
+  subscribeAllUserRequestsForAdmin,
   subscribeModerationAlerts,
   updateChapter,
   updateClass,
@@ -96,10 +99,11 @@ import type {
   TypeLanguageScope,
   UserPlan,
   UserProfile,
+  UserRequest,
   UserUsage,
 } from '../types/index.ts';
 
-type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users' | 'alerts' | 'ai';
+type AdminTab = 'curriculum' | 'types' | 'questions' | 'import' | 'users' | 'alerts' | 'notify' | 'ai';
 
 function formatFirestoreDate(value?: { toDate?: () => Date }): string {
   if (!value || typeof value.toDate !== 'function') return '—';
@@ -151,6 +155,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [refreshingUsers, setRefreshingUsers] = useState(false);
   const [updatingPlanUid, setUpdatingPlanUid] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<ModerationAlert[]>([]);
+  const [userRequests, setUserRequests] = useState<UserRequest[]>([]);
   const [alertFilter, setAlertFilter] = useState<'all' | 'unread'>('all');
   const [refreshingAlerts, setRefreshingAlerts] = useState(false);
   const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
@@ -390,20 +395,35 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   useEffect(() => {
     if (!isAdmin || !user?.uid) {
       setAlerts([]);
+      setUserRequests([]);
       return;
     }
-    const unsub = subscribeModerationAlerts(
+    const unsubAlerts = subscribeModerationAlerts(
       (list) => setAlerts(list),
       () => {
         // rules may not be deployed yet
       }
     );
-    return unsub;
+    const unsubReqs = subscribeAllUserRequestsForAdmin(
+      (list) => setUserRequests(list),
+      () => {
+        // rules may not be deployed yet
+      }
+    );
+    return () => {
+      unsubAlerts();
+      unsubReqs();
+    };
   }, [isAdmin, user?.uid]);
 
   const unreadAlertsCount = useMemo(
     () => alerts.filter((a) => !a.isRead).length,
     [alerts]
+  );
+
+  const unreadUserRequestsCount = useMemo(
+    () => userRequests.filter((r) => !r.isReadByAdmin).length,
+    [userRequests]
   );
 
   const visibleAlerts = useMemo(
@@ -1064,6 +1084,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                     { k: 'import', label: 'Bulk Import' },
                     { k: 'users', label: `Users (${userRows.length})` },
                     { k: 'alerts', label: 'Alerts' },
+                    { k: 'notify', label: 'Notify & Requests' },
                     { k: 'ai', label: 'AI Settings' },
                   ] as const
                 ).map((t) => (
@@ -1079,11 +1100,19 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
                   >
                     {t.k === 'users' && <Users className="w-3.5 h-3.5" />}
                     {t.k === 'alerts' && <Bell className={`w-3.5 h-3.5 ${unreadAlertsCount > 0 ? 'text-red-600' : ''}`} />}
+                    {t.k === 'notify' && (
+                      <Megaphone className={`w-3.5 h-3.5 ${unreadUserRequestsCount > 0 ? 'text-[#14532D]' : ''}`} />
+                    )}
                     {t.k === 'ai' && <KeyRound className={`w-3.5 h-3.5 ${aiKeyMeta.configured ? 'text-[#14532D]' : ''}`} />}
                     <span>{t.label}</span>
                     {t.k === 'alerts' && unreadAlertsCount > 0 && (
                       <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
                         {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                      </span>
+                    )}
+                    {t.k === 'notify' && unreadUserRequestsCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
+                        {unreadUserRequestsCount > 99 ? '99+' : unreadUserRequestsCount}
                       </span>
                     )}
                     {t.k === 'ai' && aiKeyMeta.configured && (
@@ -1127,6 +1156,24 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               className="px-3 py-1 text-xs font-semibold text-white bg-red-600 rounded hover:bg-red-700"
             >
               View Alerts
+            </button>
+          </div>
+        )}
+        {isAdmin && unreadUserRequestsCount > 0 && tab !== 'notify' && (
+          <div className="px-4 py-3 text-xs bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-md flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Megaphone className="w-4 h-4 text-[#14532D] shrink-0" />
+              <span>
+                <strong>{unreadUserRequestsCount}</strong> new user issue / feature request
+                {unreadUserRequestsCount === 1 ? '' : 's'} waiting for your reply.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTab('notify')}
+              className="px-3 py-1 text-xs font-semibold text-white bg-[#14532D] rounded hover:bg-[#166534]"
+            >
+              Open Notify &amp; Requests
             </button>
           </div>
         )}
@@ -2531,6 +2578,16 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               )}
             </div>
           </section>
+        )}
+
+        {tab === 'notify' && (
+          <AdminNotificationsPanel
+            adminUid={user?.uid || ''}
+            isAdmin={isAdmin}
+            profiles={profiles}
+            userRequests={userRequests}
+            onNotice={setNotice}
+          />
         )}
 
         {tab === 'ai' && (

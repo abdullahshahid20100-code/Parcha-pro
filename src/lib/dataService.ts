@@ -23,6 +23,7 @@ import { isValidQuestionTypeKey, slugifyQuestionTypeKey } from './questionTypes.
 import {
   type AcademicClass,
   type AiSettingsConfig,
+  type AppNotification,
   type Chapter,
   type ChatLanguageMode,
   type ChatMessageRecord,
@@ -34,6 +35,7 @@ import {
   type ModerationSenderRole,
   type ModerationSeverity,
   type ModerationSource,
+  type NotificationTone,
   type PaperQuestionSnapshot,
   type Question,
   type QuestionType,
@@ -45,7 +47,11 @@ import {
   type Subject,
   type TypeLanguageScope,
   type UserDevice,
+  type UserNotificationState,
   type UserProfile,
+  type UserRequest,
+  type UserRequestCategory,
+  type UserRequestStatus,
   type UserUsage,
 } from '../types/index.ts';
 import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
@@ -1711,5 +1717,280 @@ export async function listSharedQuestionsForChapter(
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Admin -> User Notifications & Per-User Read State
+// -----------------------------------------------------------------------------
+export async function createAppNotification(
+  adminUid: string,
+  input: {
+    title: string;
+    message: string;
+    tone: NotificationTone;
+    targetUid: string; // 'all' or specific UID
+    targetEmail?: string;
+  }
+): Promise<string> {
+  const path = 'notifications';
+  try {
+    const cleanTarget = input.targetUid.trim() || 'all';
+    const ref = await addDoc(collection(db, path), {
+      title: input.title.trim().slice(0, 160),
+      message: input.message.trim().slice(0, 2000),
+      tone: input.tone,
+      targetUid: cleanTarget,
+      targetEmail: (input.targetEmail || '').trim().slice(0, 200),
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteAppNotification(notificationId: string): Promise<void> {
+  const path = `notifications/${notificationId}`;
+  try {
+    await deleteDoc(doc(db, 'notifications', notificationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function listAllNotificationsForAdmin(): Promise<AppNotification[]> {
+  const path = 'notifications';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }))
+      .sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeUserNotifications(
+  uid: string,
+  onData: (items: AppNotification[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const allMap = new Map<string, AppNotification>();
+  const directMap = new Map<string, AppNotification>();
+
+  const emit = () => {
+    const merged = new Map<string, AppNotification>();
+    allMap.forEach((v, k) => merged.set(k, v));
+    directMap.forEach((v, k) => merged.set(k, v));
+    const list = Array.from(merged.values()).sort(
+      (a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt)
+    );
+    onData(list);
+  };
+
+  const unsubAll = onSnapshot(
+    query(collection(db, 'notifications'), where('targetUid', '==', 'all'), limit(60)),
+    (snap) => {
+      allMap.clear();
+      snap.docs.forEach((d) => {
+        allMap.set(d.id, { id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) });
+      });
+      emit();
+    },
+    (err) => onError?.(err)
+  );
+
+  const unsubDirect = onSnapshot(
+    query(collection(db, 'notifications'), where('targetUid', '==', uid), limit(60)),
+    (snap) => {
+      directMap.clear();
+      snap.docs.forEach((d) => {
+        directMap.set(d.id, { id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) });
+      });
+      emit();
+    },
+    (err) => onError?.(err)
+  );
+
+  return () => {
+    unsubAll();
+    unsubDirect();
+  };
+}
+
+export function subscribeUserNotificationState(
+  uid: string,
+  onData: (state: UserNotificationState | null) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'userNotificationState', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as Partial<UserNotificationState>;
+      onData({
+        uid: data.uid || uid,
+        readIds: Array.isArray(data.readIds) ? data.readIds.filter((x) => typeof x === 'string') : [],
+        lastReadAt: data.lastReadAt,
+      });
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export async function markNotificationsRead(uid: string, newIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(newIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const path = `userNotificationState/${uid}`;
+  const ref = doc(db, 'userNotificationState', uid);
+  try {
+    const snap = await getDoc(ref);
+    const existingIds = snap.exists()
+      ? (Array.isArray((snap.data() as { readIds?: string[] }).readIds)
+          ? (snap.data() as { readIds: string[] }).readIds
+          : [])
+      : [];
+    const merged = Array.from(new Set([...existingIds, ...uniqueIds])).slice(-200);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        readIds: merged,
+        lastReadAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid,
+        readIds: merged,
+        lastReadAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// User -> Admin Issue Reports & Feature Requests
+// -----------------------------------------------------------------------------
+export async function createUserRequest(
+  uid: string,
+  input: {
+    senderName: string;
+    senderEmail: string;
+    category: UserRequestCategory;
+    subject: string;
+    message: string;
+  }
+): Promise<string> {
+  const path = 'userRequests';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      senderName: (input.senderName || 'User').trim().slice(0, 120),
+      senderEmail: (input.senderEmail || '').trim().slice(0, 200),
+      category: input.category,
+      subject: input.subject.trim().slice(0, 160),
+      message: input.message.trim().slice(0, 2000),
+      status: 'open',
+      adminReply: '',
+      isReadByAdmin: false,
+      isReplyReadByUser: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeMyUserRequests(
+  uid: string,
+  onData: (items: UserRequest[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'userRequests'), where('ownerId', '==', uid), limit(80)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<UserRequest, 'id'>) }))
+        .sort((a, b) => tsMillis(b.updatedAt || b.createdAt) - tsMillis(a.updatedAt || a.createdAt));
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export function subscribeAllUserRequestsForAdmin(
+  onData: (items: UserRequest[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'userRequests'), limit(120)),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<UserRequest, 'id'>) }))
+        .sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export async function updateUserRequestAsAdmin(
+  requestId: string,
+  input: {
+    status: UserRequestStatus;
+    adminReply?: string;
+    isReadByAdmin?: boolean;
+    notifyUser?: boolean;
+  }
+): Promise<void> {
+  const path = `userRequests/${requestId}`;
+  try {
+    const cleanReply = typeof input.adminReply === 'string' ? input.adminReply.trim().slice(0, 2000) : undefined;
+    const payload: Record<string, unknown> = {
+      status: input.status,
+      isReadByAdmin: input.isReadByAdmin ?? true,
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanReply !== undefined) {
+      payload.adminReply = cleanReply;
+      if (cleanReply.length > 0) {
+        payload.repliedAt = serverTimestamp();
+      }
+    }
+    if (input.notifyUser) {
+      payload.isReplyReadByUser = false;
+    }
+    await updateDoc(doc(db, 'userRequests', requestId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markUserRequestReplyRead(requestId: string): Promise<void> {
+  const path = `userRequests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'userRequests', requestId), {
+      isReplyReadByUser: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserRequest(requestId: string): Promise<void> {
+  const path = `userRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'userRequests', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 
 

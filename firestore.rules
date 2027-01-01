@@ -315,6 +315,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAppNotification(data) {
+      return data.keys().hasAll(['title', 'message', 'tone', 'targetUid', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'message', 'tone', 'targetUid', 'targetEmail', 'createdBy', 'createdAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+        data.tone in ['info', 'update', 'important'] &&
+        isValidId(data.targetUid) &&
+        isSafeOptionalString(data, 'targetEmail', 200) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserNotificationState(data, docId) {
+      return data.keys().hasAll(['uid', 'readIds', 'lastReadAt']) &&
+        data.keys().hasOnly(['uid', 'readIds', 'lastReadAt']) &&
+        isValidId(data.uid) &&
+        data.uid == docId &&
+        data.readIds is list && data.readIds.size() <= 200 &&
+        (data.readIds.size() == 0 || (data.readIds[0] is string && data.readIds[0].size() <= 128)) &&
+        data.lastReadAt is timestamp;
+    }
+
+    function isValidUserRequest(data) {
+      return data.keys().hasAll(['ownerId', 'senderName', 'senderEmail', 'category', 'subject', 'message', 'status', 'isReadByAdmin', 'isReplyReadByUser', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'senderName', 'senderEmail', 'category', 'subject', 'message', 'status', 'adminReply', 'repliedAt', 'isReadByAdmin', 'isReplyReadByUser', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.senderEmail is string && data.senderEmail.size() <= 200 &&
+        data.category in ['issue', 'feature', 'other'] &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+        data.status in ['open', 'in_review', 'resolved'] &&
+        isSafeOptionalString(data, 'adminReply', 2000) &&
+        (!('repliedAt' in data) || data.repliedAt == null || data.repliedAt is timestamp) &&
+        data.isReadByAdmin is bool &&
+        data.isReplyReadByUser is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // /admins/{userId}
     // -------------------------------------------------------------------------
@@ -761,6 +801,90 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'subjectId', 'chapterNumber', 'title', 'titleUr', 'questionCount', 'isActive', 'sharedBy', 'updatedAt']) &&
         isAdmin();
       allow delete: if isSignedIn() && isValidId(chapterId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /notifications/{notificationId} — Admin-to-User announcements & messages
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        existing().targetUid == 'all' ||
+        existing().targetUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().targetUid == 'all' ||
+        existing().targetUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(notificationId) &&
+        isValidAppNotification(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(notificationId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /userNotificationState/{userId} — Owner read notification tracker
+    // -------------------------------------------------------------------------
+    match /userNotificationState/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(userId) &&
+        isOwnerId(userId) &&
+        isValidUserNotificationState(incoming(), userId) &&
+        incoming().lastReadAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) &&
+        isOwnerId(userId) &&
+        isValidUserNotificationState(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().lastReadAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['readIds', 'lastReadAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwnerId(userId) || isAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // /userRequests/{requestId} — User-to-Admin issue & feature requests
+    // -------------------------------------------------------------------------
+    match /userRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isSignedIn() && isValidId(requestId) &&
+        isValidUserRequest(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().isReadByAdmin == false &&
+        incoming().isReplyReadByUser == true &&
+        (!('adminReply' in incoming()) || incoming().adminReply == '') &&
+        (!('repliedAt' in incoming()) || incoming().repliedAt == null) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(requestId) &&
+        isValidUserRequest(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().senderName == existing().senderName &&
+        incoming().senderEmail == existing().senderEmail &&
+        incoming().category == existing().category &&
+        incoming().subject == existing().subject &&
+        incoming().message == existing().message &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'repliedAt', 'isReadByAdmin', 'isReplyReadByUser', 'updatedAt'])) ||
+          (existing().ownerId == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().isReadByAdmin == existing().isReadByAdmin &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isReplyReadByUser', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isValidId(requestId) && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
     }
   }
 }

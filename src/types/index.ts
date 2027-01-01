@@ -253,3 +253,43 @@ export interface SharedNote {
   updatedAt?: Timestamp;
 }
 
+export type NotificationTone = 'info' | 'update' | 'important';
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  tone: NotificationTone;
+  targetUid: string; // 'all' or specific user UID
+  targetEmail?: string;
+  createdBy: string;
+  createdAt?: Timestamp;
+}
+
+export interface UserNotificationState {
+  uid: string;
+  readIds: string[];
+  lastReadAt?: Timestamp;
+}
+
+export type UserRequestCategory = 'issue' | 'feature' | 'other';
+export type UserRequestStatus = 'open' | 'in_review' | 'resolved';
+
+export interface UserRequest {
+  id: string;
+  ownerId: string;
+  senderName: string;
+  senderEmail: string;
+  category: UserRequestCategory;
+  subject: string;
+  message: string;
+  status: UserRequestStatus;
+  adminReply?: string;
+  repliedAt?: Timestamp | null;
+  isReadByAdmin: boolean;
+  isReplyReadByUser: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+

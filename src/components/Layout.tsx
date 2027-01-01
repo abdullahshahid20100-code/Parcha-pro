@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
+  Bell,
   BookOpen,
   Building2,
   Crown,
@@ -16,7 +17,13 @@ import {
 import { BrandLogo } from './BrandLogo.tsx';
 import { PWAInstallSidebarButton } from './PWAInstallUI.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
-import { subscribeModerationAlerts } from '../lib/dataService.ts';
+import {
+  subscribeAllUserRequestsForAdmin,
+  subscribeModerationAlerts,
+  subscribeMyUserRequests,
+  subscribeUserNotifications,
+  subscribeUserNotificationState,
+} from '../lib/dataService.ts';
 import { isValidLogoSrc } from '../lib/imageUtils.ts';
 
 interface LayoutProps {
@@ -32,13 +39,18 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [verifyMessage, setVerifyMessage] = useState('');
   const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [unreadAdminReqs, setUnreadAdminReqs] = useState(0);
+  const [notifIds, setNotifIds] = useState<string[]>([]);
+  const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
+  const [unreadReplies, setUnreadReplies] = useState(0);
 
   useEffect(() => {
     if (!isAdmin || !user?.uid) {
       setUnreadAlerts(0);
+      setUnreadAdminReqs(0);
       return;
     }
-    const unsub = subscribeModerationAlerts(
+    const unsubAlerts = subscribeModerationAlerts(
       (alerts) => {
         setUnreadAlerts(alerts.filter((a) => !a.isRead).length);
       },
@@ -46,8 +58,59 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
         setUnreadAlerts(0);
       }
     );
-    return unsub;
+    const unsubReqs = subscribeAllUserRequestsForAdmin(
+      (reqs) => {
+        setUnreadAdminReqs(reqs.filter((r) => !r.isReadByAdmin).length);
+      },
+      () => {
+        setUnreadAdminReqs(0);
+      }
+    );
+    return () => {
+      unsubAlerts();
+      unsubReqs();
+    };
   }, [isAdmin, user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setNotifIds([]);
+      setReadNotifIds([]);
+      setUnreadReplies(0);
+      return;
+    }
+    const unsubNotifs = subscribeUserNotifications(
+      user.uid,
+      (items) => setNotifIds(items.map((n) => n.id)),
+      () => setNotifIds([])
+    );
+    const unsubState = subscribeUserNotificationState(
+      user.uid,
+      (state) => setReadNotifIds(state?.readIds || []),
+      () => setReadNotifIds([])
+    );
+    const unsubMyReqs = subscribeMyUserRequests(
+      user.uid,
+      (reqs) =>
+        setUnreadReplies(
+          reqs.filter((r) => Boolean(r.adminReply?.trim()) && !r.isReplyReadByUser).length
+        ),
+      () => setUnreadReplies(0)
+    );
+    return () => {
+      unsubNotifs();
+      unsubState();
+      unsubMyReqs();
+    };
+  }, [user?.uid]);
+
+  const unreadUserNotifTotal = React.useMemo(() => {
+    const readSet = new Set(readNotifIds);
+    const unreadNotifs = notifIds.filter((id) => !readSet.has(id)).length;
+    return unreadNotifs + unreadReplies;
+  }, [notifIds, readNotifIds, unreadReplies]);
+
+  const adminTotalBadge = unreadAlerts + unreadAdminReqs;
 
   const handleLogout = async () => {
     await logout();
@@ -59,6 +122,7 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
     { to: '/dashboard', label: 'Paper Builder', icon: FilePlus2, end: false },
     { to: '/saved-papers', label: 'Saved Papers', icon: FolderOpen, end: false },
     { to: '/notes', label: 'Notes', icon: BookOpen, end: false },
+    { to: '/notifications', label: 'Notifications', icon: Bell, end: false },
     { to: '/study-chat', label: 'SparkAI', icon: MessageSquareText, end: false },
     { to: '/branding', label: 'School Branding', icon: Building2, end: false },
     { to: '/plans', label: 'Plans & Pricing', icon: Crown, end: false },
@@ -106,12 +170,20 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
           >
             <Icon className="w-4 h-4 shrink-0" />
             <span className="flex-1 min-w-0 truncate">{label}</span>
-            {to === '/admin' && isAdmin && unreadAlerts > 0 && (
+            {to === '/notifications' && unreadUserNotifTotal > 0 && (
               <span
                 className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums shrink-0"
-                title={`${unreadAlerts} unread moderation alert(s)`}
+                title={`${unreadUserNotifTotal} unread notification(s)`}
               >
-                {unreadAlerts > 99 ? '99+' : unreadAlerts}
+                {unreadUserNotifTotal > 99 ? '99+' : unreadUserNotifTotal}
+              </span>
+            )}
+            {to === '/admin' && isAdmin && adminTotalBadge > 0 && (
+              <span
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums shrink-0"
+                title={`${unreadAlerts} alert(s), ${unreadAdminReqs} unread user request(s)`}
+              >
+                {adminTotalBadge > 99 ? '99+' : adminTotalBadge}
               </span>
             )}
           </NavLink>
@@ -220,7 +292,26 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
               )}
             </div>
           </div>
-          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+          <div className="flex items-center gap-2 shrink-0">
+            {actions}
+            <Link
+              to="/notifications"
+              className="relative inline-flex items-center justify-center w-9 h-9 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors shrink-0"
+              aria-label={
+                unreadUserNotifTotal > 0
+                  ? `Notifications (${unreadUserNotifTotal} unread)`
+                  : 'Notifications & Feedback'
+              }
+              title="Notifications & Feedback"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadUserNotifTotal > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums shadow-sm">
+                  {unreadUserNotifTotal > 99 ? '99+' : unreadUserNotifTotal}
+                </span>
+              )}
+            </Link>
+          </div>
         </header>
 
         {user && !user.emailVerified && (

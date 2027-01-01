@@ -285,6 +285,53 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["chapterId", "classId", "subjectId", "chapterNumber", "title", "questionCount", "isActive", "sharedBy", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Announcement or targeted message sent by admins to all users (targetUid='all') or a specific user.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "tone": { "type": "string", "enum": ["info", "update", "important"] },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetEmail": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "tone", "targetUid", "createdBy", "createdAt"]
+    },
+    "UserNotificationState": {
+      "title": "UserNotificationState",
+      "description": "Per-user list of read notification IDs persisted across devices.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "readIds": { "type": "array", "description": "Read notification IDs (max 200)" },
+        "lastReadAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "readIds", "lastReadAt"]
+    },
+    "UserRequest": {
+      "title": "UserRequest",
+      "description": "Issue report or feature/option request submitted by a user to admins, supporting status tracking and admin replies.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderEmail": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["issue", "feature", "other"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 2000 },
+        "repliedAt": { "type": "string", "format": "date-time" },
+        "isReadByAdmin": { "type": "boolean" },
+        "isReplyReadByUser": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "senderName", "senderEmail", "category", "subject", "message", "status", "isReadByAdmin", "isReplyReadByUser", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -359,6 +406,18 @@
     "/sharedNotes/{chapterId}": {
       "schema": { "$ref": "#/entities/SharedNote" },
       "description": "Admin-shared chapter notes catalog keyed by chapterId. Signed-in users read active entries; only admins publish or remove."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Admin-to-user broadcast and targeted notifications."
+    },
+    "/userNotificationState/{userId}": {
+      "schema": { "$ref": "#/entities/UserNotificationState" },
+      "description": "Per-user read state for admin notifications."
+    },
+    "/userRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/UserRequest" },
+      "description": "User-to-admin issue reports and feature requests with admin replies."
     }
   }
 }
