@@ -41,6 +41,7 @@ import {
   type SavedPaper,
   type SchoolBranding,
   type SectionAttemptCounts,
+  type SharedNote,
   type Subject,
   type TypeLanguageScope,
   type UserDevice,
@@ -917,6 +918,11 @@ export async function deleteChapterWithQuestions(options: {
 
     let chapterDeleted = false;
     if (deleteChapterDoc && chapterId) {
+      try {
+        await deleteDoc(doc(db, 'sharedNotes', chapterId));
+      } catch {
+        // Non-fatal: doc may not exist
+      }
       await deleteDoc(doc(db, 'chapters', chapterId));
       chapterDeleted = true;
     }
@@ -1594,4 +1600,116 @@ export async function clearSharedAiKey(): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Shared Chapter Notes (Admin publishes; Users read; Paid plans download PDF)
+// -----------------------------------------------------------------------------
+export async function listSharedNotes(
+  options?: { classId?: string; subjectId?: string; includeInactive?: boolean }
+): Promise<SharedNote[]> {
+  const path = 'sharedNotes';
+  try {
+    const constraints: QueryConstraint[] = [];
+    if (!options?.includeInactive) {
+      constraints.push(where('isActive', '==', true));
+    }
+    if (options?.subjectId) {
+      constraints.push(where('subjectId', '==', options.subjectId));
+    } else if (options?.classId) {
+      constraints.push(where('classId', '==', options.classId));
+    }
+    constraints.push(limit(500));
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    let list = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<SharedNote, 'id'>),
+    }));
+    if (options?.classId && options?.subjectId) {
+      list = list.filter((n) => n.classId === options.classId);
+    }
+    return list.sort(
+      (a, b) => a.chapterNumber - b.chapterNumber || a.title.localeCompare(b.title)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function shareChapterNotes(
+  adminUid: string,
+  input: {
+    chapter: Chapter;
+    questionCount: number;
+  }
+): Promise<void> {
+  const { chapter, questionCount } = input;
+  const path = `sharedNotes/${chapter.id}`;
+  const ref = doc(db, 'sharedNotes', chapter.id);
+  try {
+    const existing = await getDoc(ref);
+    const payload = {
+      chapterId: chapter.id,
+      classId: chapter.classId,
+      subjectId: chapter.subjectId,
+      chapterNumber: Number(chapter.chapterNumber) || 1,
+      title: chapter.title.trim().slice(0, 200),
+      titleUr: (chapter.titleUr || '').trim().slice(0, 240),
+      questionCount: Math.max(0, Math.min(5000, Math.floor(questionCount))),
+      isActive: true,
+      sharedBy: adminUid,
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        classId: payload.classId,
+        subjectId: payload.subjectId,
+        chapterNumber: payload.chapterNumber,
+        title: payload.title,
+        titleUr: payload.titleUr,
+        questionCount: payload.questionCount,
+        isActive: true,
+        sharedBy: adminUid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function unshareChapterNotes(chapterId: string): Promise<void> {
+  const path = `sharedNotes/${chapterId}`;
+  try {
+    await deleteDoc(doc(db, 'sharedNotes', chapterId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function listSharedQuestionsForChapter(
+  chapterId: string
+): Promise<Question[]> {
+  const path = 'questions';
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, path),
+        where('visibility', '==', 'shared'),
+        where('chapterId', '==', chapterId),
+        limit(500)
+      )
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) }))
+      .sort((a, b) => tsMillis(a.createdAt) - tsMillis(b.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 

@@ -16,6 +16,7 @@ export interface PlanDefinition {
   monthlyPaperLimit?: number;
   removesBranding: boolean;
   proTools: boolean;
+  canDownloadNotes: boolean;
   features: string[];
 }
 
@@ -53,11 +54,13 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     trialDays: FREE_TRIAL_DAYS,
     removesBranding: false,
     proTools: false,
+    canDownloadNotes: false,
     features: [
       '5 papers every day (for 30 days)',
       'After 30 days, buy a plan to continue',
       '1 School per email account',
       '1 device (teacher) login',
+      'Read shared chapter notes online (no PDF download)',
       'ParchaPro watermark & footer included',
       'Direct browser A4 print',
     ],
@@ -75,11 +78,13 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     monthlyPaperLimit: BASIC_MONTHLY_PAPERS,
     removesBranding: true,
     proTools: true,
+    canDownloadNotes: true,
     features: [
       '60 papers every month',
       'Up to 3 devices (3 teachers) on 1 email',
       'Up to 3 Schools on 1 email account',
-      'ParchaPro watermark & footer removed',
+      'ParchaPro watermark & footer removed (papers)',
+      'Read & download ParchaPro Notes A4 PDFs',
       'Download Paper & Answer Key PDFs',
       'WhatsApp Answer Key share & Live A4 Edit',
       'AI Image-to-Paper question scanner',
@@ -98,11 +103,13 @@ export const PLANS: Record<UserPlan, PlanDefinition> = {
     monthlyPaperLimit: Infinity,
     removesBranding: true,
     proTools: true,
+    canDownloadNotes: true,
     features: [
       'Unlimited papers every month',
       'Unlimited devices (teachers) on 1 email',
       'Unlimited Schools on 1 email account',
-      'ParchaPro watermark & footer removed',
+      'ParchaPro watermark & footer removed (papers)',
+      'Read & download ParchaPro Notes A4 PDFs',
       'Download Paper & Answer Key PDFs',
       'WhatsApp Answer Key share & Live A4 Edit',
       'AI Image-to-Paper question scanner',

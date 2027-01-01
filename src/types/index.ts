@@ -237,3 +237,19 @@ export interface AiSettingsConfig {
   updatedBy: string;
   updatedAt?: Timestamp;
 }
+
+export interface SharedNote {
+  id: string;
+  chapterId: string;
+  classId: string;
+  subjectId: string;
+  chapterNumber: number;
+  title: string;
+  titleUr?: string;
+  questionCount: number;
+  isActive: boolean;
+  sharedBy: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+

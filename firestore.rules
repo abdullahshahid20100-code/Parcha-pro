@@ -298,6 +298,23 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSharedNote(data, docId) {
+      return data.keys().hasAll(['chapterId', 'classId', 'subjectId', 'chapterNumber', 'title', 'questionCount', 'isActive', 'sharedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['chapterId', 'classId', 'subjectId', 'chapterNumber', 'title', 'titleUr', 'questionCount', 'isActive', 'sharedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.chapterId) &&
+        data.chapterId == docId &&
+        isValidId(data.classId) &&
+        isValidId(data.subjectId) &&
+        data.chapterNumber is number && data.chapterNumber >= 0 && data.chapterNumber <= 999 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isSafeOptionalString(data, 'titleUr', 240) &&
+        data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 5000 &&
+        data.isActive is bool &&
+        isValidId(data.sharedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // /admins/{userId}
     // -------------------------------------------------------------------------
@@ -718,6 +735,32 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['geminiApiKey', 'model', 'updatedBy', 'updatedAt']) &&
         isAdmin();
       allow delete: if isSignedIn() && isValidId(docId) && docId == 'aiSettings' && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // /sharedNotes/{chapterId} — Admin-published chapter notes (users read active)
+    // -------------------------------------------------------------------------
+    match /sharedNotes/{chapterId} {
+      allow get: if isSignedIn() && isValidId(chapterId) && (existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if isSignedIn() && isValidId(chapterId) &&
+        isValidSharedNote(incoming(), chapterId) &&
+        incoming().sharedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
+        exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) &&
+        exists(/databases/$(database)/documents/chapters/$(incoming().chapterId));
+      allow update: if isSignedIn() && isValidId(chapterId) &&
+        isValidSharedNote(incoming(), chapterId) &&
+        incoming().chapterId == existing().chapterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().sharedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'subjectId', 'chapterNumber', 'title', 'titleUr', 'questionCount', 'isActive', 'sharedBy', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(chapterId) && isAdmin();
     }
   }
 }

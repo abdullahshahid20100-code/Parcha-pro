@@ -167,7 +167,7 @@ function drawSpacedCenteredText(
 async function compositeWatermarkBehindContent(
   contentCanvas: HTMLCanvasElement,
   ratio: number,
-  watermarkMeta: { src: string; text: string; hasLogo: boolean } | null
+  watermarkMeta: { src: string; text: string; subtext?: string; hasLogo: boolean } | null
 ): Promise<HTMLCanvasElement> {
   const outW = Math.round(A4_WIDTH_PX * ratio);
   const outH = Math.round(A4_HEIGHT_PX * ratio);
@@ -183,10 +183,16 @@ async function compositeWatermarkBehindContent(
   ctx.fillRect(0, 0, outW, outH);
 
   // 2. Mathematically dead-center watermark behind the paper content
-  if (watermarkMeta && (watermarkMeta.src || watermarkMeta.text)) {
+  if (watermarkMeta && (watermarkMeta.src || watermarkMeta.text || watermarkMeta.subtext)) {
     const hasText = Boolean(watermarkMeta.text.trim());
+    const hasSubtext = Boolean(watermarkMeta.subtext?.trim());
     const centerX = outW / 2;
-    const logoCenterY = hasText ? outH / 2 - 42 * ratio : outH / 2;
+    const logoCenterY =
+      hasText && hasSubtext
+        ? outH / 2 - 78 * ratio
+        : hasText
+        ? outH / 2 - 42 * ratio
+        : outH / 2;
 
     if (watermarkMeta.src) {
       const dataUrl = await resolveImageAsDataUrl(watermarkMeta.src);
@@ -202,7 +208,7 @@ async function compositeWatermarkBehindContent(
           drawW = boxSize * aspect;
         }
         ctx.save();
-        ctx.globalAlpha = watermarkMeta.hasLogo ? 0.13 : 0.10;
+        ctx.globalAlpha = watermarkMeta.hasLogo ? 0.12 : 0.10;
         ctx.drawImage(wmImg, centerX - drawW / 2, logoCenterY - drawH / 2, drawW, drawH);
         ctx.restore();
       }
@@ -210,18 +216,39 @@ async function compositeWatermarkBehindContent(
 
     if (hasText) {
       const textLabel = watermarkMeta.text.trim().toUpperCase();
-      const fontSize = (watermarkMeta.hasLogo ? 46 : 50) * ratio;
+      const fontSize = (hasSubtext ? 38 : watermarkMeta.hasLogo ? 46 : 50) * ratio;
       const angleDeg = watermarkMeta.hasLogo ? -18 : -22;
-      const letterSpacing = (watermarkMeta.hasLogo ? 10 : 9) * ratio;
-      const textCenterY = watermarkMeta.src ? outH / 2 + 190 * ratio : outH / 2;
+      const letterSpacing = (hasSubtext ? 6 : watermarkMeta.hasLogo ? 10 : 9) * ratio;
+      const textCenterY = watermarkMeta.src
+        ? outH / 2 + (hasSubtext ? 150 : 190) * ratio
+        : hasSubtext
+        ? outH / 2 - 22 * ratio
+        : outH / 2;
 
       ctx.save();
       ctx.translate(centerX, textCenterY);
       ctx.rotate((angleDeg * Math.PI) / 180);
-      ctx.globalAlpha = 0.14;
+      ctx.globalAlpha = 0.13;
       ctx.fillStyle = '#000000';
       ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
       drawSpacedCenteredText(ctx, textLabel, letterSpacing);
+      ctx.restore();
+    }
+
+    if (hasSubtext) {
+      const subLabel = watermarkMeta.subtext!.trim();
+      const subFontSize = 20 * ratio;
+      const angleDeg = watermarkMeta.hasLogo ? -18 : -22;
+      const subLetterSpacing = 2 * ratio;
+      const subCenterY = watermarkMeta.src ? outH / 2 + 216 * ratio : outH / 2 + 30 * ratio;
+
+      ctx.save();
+      ctx.translate(centerX, subCenterY);
+      ctx.rotate((angleDeg * Math.PI) / 180);
+      ctx.globalAlpha = 0.15;
+      ctx.fillStyle = '#14532d';
+      ctx.font = `700 ${subFontSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
+      drawSpacedCenteredText(ctx, subLabel, subLetterSpacing);
       ctx.restore();
     }
   }
@@ -266,11 +293,12 @@ async function renderSheetToDataUrl(
   // Extract watermark metadata and remove the DOM watermark so it is composited
   // mathematically dead-center on Canvas 2D (immune to mobile CSS/SVG rotate bugs).
   const wmEl = clone.querySelector<HTMLElement>('[data-pdf-watermark="true"]');
-  let watermarkMeta: { src: string; text: string; hasLogo: boolean } | null = null;
+  let watermarkMeta: { src: string; text: string; subtext?: string; hasLogo: boolean } | null = null;
   if (wmEl) {
     watermarkMeta = {
       src: wmEl.getAttribute('data-watermark-src') || '',
       text: wmEl.getAttribute('data-watermark-text') || '',
+      subtext: wmEl.getAttribute('data-watermark-subtext') || '',
       hasLogo: wmEl.getAttribute('data-watermark-has-logo') === '1',
     };
     wmEl.remove();

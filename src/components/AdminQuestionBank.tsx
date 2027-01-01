@@ -6,7 +6,9 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  FileText,
   FolderOpen,
+  Globe,
   Loader2,
   Pencil,
   Plus,
@@ -19,6 +21,9 @@ import {
   deleteChapterWithQuestions,
   deleteQuestion,
   listAllQuestionsForSubject,
+  listSharedNotes,
+  shareChapterNotes,
+  unshareChapterNotes,
 } from '../lib/dataService.ts';
 import { parseUserFacingError } from '../lib/firebase.ts';
 import { getQuestionTypeMeta } from '../lib/questionTypes.ts';
@@ -30,6 +35,7 @@ import type {
   QuestionType,
   Subject,
 } from '../types/index.ts';
+import { ChapterNotesModal } from './ChapterNotesModal.tsx';
 import { BilingualText } from './UrduText.tsx';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
@@ -121,6 +127,11 @@ export function AdminQuestionBank({
   const [deletingChapter, setDeletingChapter] = useState(false);
   const [deletedProgress, setDeletedProgress] = useState(0);
 
+  // Admin-only A4 Chapter Notes PDF modal state
+  const [notesChapter, setNotesChapter] = useState<Chapter | null>(null);
+  const [sharedChapterIds, setSharedChapterIds] = useState<Set<string>>(new Set());
+  const [togglingShare, setTogglingShare] = useState(false);
+
   const classSubjects = useMemo(
     () => subjects.filter((s) => s.classId === selectedClassId),
     [subjects, selectedClassId]
@@ -153,16 +164,22 @@ export function AdminQuestionBank({
     }
     setLoading(true);
     try {
-      const list = await listAllQuestionsForSubject(
-        uid,
-        isAdmin,
-        selectedClassId,
-        selectedSubjectId
-      );
+      const [list, sharedList] = await Promise.all([
+        listAllQuestionsForSubject(uid, isAdmin, selectedClassId, selectedSubjectId),
+        isAdmin
+          ? listSharedNotes({
+              classId: selectedClassId,
+              subjectId: selectedSubjectId,
+              includeInactive: true,
+            }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
       setSubjectQuestions(list);
+      setSharedChapterIds(new Set(sharedList.filter((n) => n.isActive).map((n) => n.chapterId)));
     } catch (err) {
       onNotice({ tone: 'error', text: parseUserFacingError(err) });
       setSubjectQuestions([]);
+      setSharedChapterIds(new Set());
     } finally {
       setLoading(false);
     }
@@ -323,6 +340,13 @@ export function AdminQuestionBank({
       });
 
       setSubjectQuestions((prev) => prev.filter((q) => q.chapterId !== chapterToDelete.key));
+      if (shouldDeleteDoc) {
+        setSharedChapterIds((prev) => {
+          const next = new Set(prev);
+          next.delete(chapterToDelete.key);
+          return next;
+        });
+      }
       if (expandedChapterKey === chapterToDelete.key && shouldDeleteDoc) {
         setExpandedChapterKey(null);
       }
@@ -344,6 +368,51 @@ export function AdminQuestionBank({
       onNotice({ tone: 'error', text: parseUserFacingError(err) });
     } finally {
       setDeletingChapter(false);
+    }
+  };
+
+  const handleToggleShareNotes = async () => {
+    if (!notesChapter || !isAdmin) return;
+    const currentlyShared = sharedChapterIds.has(notesChapter.id);
+    const chapterQuestions = subjectQuestions.filter(
+      (q) => q.chapterId === notesChapter.id && q.visibility === 'shared'
+    );
+    const totalChapterQuestions = subjectQuestions.filter(
+      (q) => q.chapterId === notesChapter.id
+    ).length;
+
+    setTogglingShare(true);
+    try {
+      if (currentlyShared) {
+        await unshareChapterNotes(notesChapter.id);
+        setSharedChapterIds((prev) => {
+          const next = new Set(prev);
+          next.delete(notesChapter.id);
+          return next;
+        });
+        onNotice({
+          tone: 'success',
+          text: `Removed "Ch ${notesChapter.chapterNumber}: ${notesChapter.title}" from user Notes menu.`,
+        });
+      } else {
+        await shareChapterNotes(uid, {
+          chapter: notesChapter,
+          questionCount: chapterQuestions.length || totalChapterQuestions,
+        });
+        setSharedChapterIds((prev) => {
+          const next = new Set(prev);
+          next.add(notesChapter.id);
+          return next;
+        });
+        onNotice({
+          tone: 'success',
+          text: `Shared "Ch ${notesChapter.chapterNumber}: ${notesChapter.title}" to the user Notes menu!`,
+        });
+      }
+    } catch (err) {
+      onNotice({ tone: 'error', text: parseUserFacingError(err) });
+    } finally {
+      setTogglingShare(false);
     }
   };
 
@@ -591,6 +660,15 @@ export function AdminQuestionBank({
                             Ch {group.chapterNumber}
                           </span>
                         )}
+                        {isAdmin && group.chapter && sharedChapterIds.has(group.chapter.id) && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-900 bg-emerald-100 border border-emerald-300 rounded shrink-0"
+                            title="Visible to users in the Notes menu"
+                          >
+                            <Globe className="w-3 h-3" />
+                            <span>Shared</span>
+                          </span>
+                        )}
                         <span
                           dir={hasUrduChars(group.title) ? 'rtl' : 'ltr'}
                           className={`text-sm font-semibold text-slate-900 ${
@@ -632,9 +710,20 @@ export function AdminQuestionBank({
 
                   {/* Bar Actions */}
                   <div
-                    className="flex items-center gap-1.5 pl-8 sm:pl-0 shrink-0"
+                    className="flex flex-wrap items-center gap-1.5 pl-8 sm:pl-0 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    {isAdmin && !group.isOrphan && group.chapter && group.totalBeforeSearch > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setNotesChapter(group.chapter)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#14532D] border border-[#14532D] rounded-md hover:bg-[#166534] whitespace-nowrap"
+                        title={`Convert ${group.title} to A4 PDF Notes`}
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Notes</span>
+                      </button>
+                    )}
                     {!group.isOrphan && (
                       <button
                         type="button"
@@ -695,48 +784,66 @@ export function AdminQuestionBank({
                       </div>
                     ) : (
                       <>
-                        {/* Section Filter Tabs inside Chapter (ordered: MCQs -> Short -> Long -> Others) */}
-                        {orderedTypeKeys.length > 1 && (
-                          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setActiveTypeFilterByChapter((prev) => ({
-                                  ...prev,
-                                  [group.key]: 'all',
-                                }))
-                              }
-                              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                                activeTypeFilter === 'all'
-                                  ? 'bg-[#14532D] text-white'
-                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                              }`}
-                            >
-                              All ({group.questions.length})
-                            </button>
-                            {orderedTypeKeys.map((typeKey) => {
-                              const meta = getQuestionTypeMeta(questionTypes, typeKey);
-                              const active = activeTypeFilter === typeKey;
-                              return (
-                                <button
-                                  key={typeKey}
-                                  type="button"
-                                  onClick={() =>
-                                    setActiveTypeFilterByChapter((prev) => ({
-                                      ...prev,
-                                      [group.key]: typeKey,
-                                    }))
-                                  }
-                                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                                    active
-                                      ? 'bg-[#14532D] text-white'
-                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                                  }`}
-                                >
-                                  {meta.short || meta.label} ({countsByType[typeKey]})
-                                </button>
-                              );
-                            })}
+                        {/* Expanded Chapter Toolbar: Section Filter Tabs + Admin Convert to Notes */}
+                        {(orderedTypeKeys.length > 1 ||
+                          (isAdmin && !group.isOrphan && group.chapter)) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {orderedTypeKeys.length > 1 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setActiveTypeFilterByChapter((prev) => ({
+                                        ...prev,
+                                        [group.key]: 'all',
+                                      }))
+                                    }
+                                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                                      activeTypeFilter === 'all'
+                                        ? 'bg-[#14532D] text-white'
+                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                    }`}
+                                  >
+                                    All ({group.questions.length})
+                                  </button>
+                                  {orderedTypeKeys.map((typeKey) => {
+                                    const meta = getQuestionTypeMeta(questionTypes, typeKey);
+                                    const active = activeTypeFilter === typeKey;
+                                    return (
+                                      <button
+                                        key={typeKey}
+                                        type="button"
+                                        onClick={() =>
+                                          setActiveTypeFilterByChapter((prev) => ({
+                                            ...prev,
+                                            [group.key]: typeKey,
+                                          }))
+                                        }
+                                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                                          active
+                                            ? 'bg-[#14532D] text-white'
+                                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                        }`}
+                                      >
+                                        {meta.short || meta.label} ({countsByType[typeKey]})
+                                      </button>
+                                    );
+                                  })}
+                                </>
+                              )}
+                            </div>
+
+                            {isAdmin && !group.isOrphan && group.chapter && (
+                              <button
+                                type="button"
+                                onClick={() => setNotesChapter(group.chapter)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] transition-colors whitespace-nowrap"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>Convert to Notes (A4 PDF)</span>
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -1049,6 +1156,27 @@ export function AdminQuestionBank({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Admin-only A4 Chapter Notes PDF Modal */}
+      {isAdmin && (
+        <ChapterNotesModal
+          open={Boolean(notesChapter)}
+          onClose={() => setNotesChapter(null)}
+          selectedClass={selectedClassObj}
+          selectedSubject={selectedSubjectObj}
+          chapter={notesChapter}
+          questions={
+            notesChapter ? subjectQuestions.filter((q) => q.chapterId === notesChapter.id) : []
+          }
+          questionTypes={questionTypes}
+          onNotice={onNotice}
+          canDownload
+          isAdmin
+          isSharedWithUsers={Boolean(notesChapter && sharedChapterIds.has(notesChapter.id))}
+          togglingShare={togglingShare}
+          onToggleShareNotes={handleToggleShareNotes}
+        />
       )}
     </section>
   );

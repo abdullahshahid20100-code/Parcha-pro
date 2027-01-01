@@ -18,6 +18,9 @@ export function LandingPage() {
           </Link>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+            <Link to="/notes" className="text-[#14532D] font-semibold hover:text-[#166534] transition-colors whitespace-nowrap shrink-0">
+              Notes
+            </Link>
             <a href="#features" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
               Features
             </a>
@@ -70,6 +73,12 @@ export function LandingPage() {
                     <ArrowRight className="w-4 h-4" />
                   </Link>
                   <Link
+                    to="/notes"
+                    className="inline-flex items-center px-5 py-3 text-sm font-semibold text-[#14532D] bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Chapter Notes
+                  </Link>
+                  <Link
                     to="/saved-papers"
                     className="inline-flex items-center px-5 py-3 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
                   >
@@ -86,10 +95,16 @@ export function LandingPage() {
                     <ArrowRight className="w-4 h-4" />
                   </Link>
                   <Link
+                    to="/notes"
+                    className="inline-flex items-center px-5 py-3 text-sm font-semibold text-[#14532D] bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Chapter Notes
+                  </Link>
+                  <Link
                     to="/login"
                     className="inline-flex items-center px-5 py-3 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
                   >
-                    Sign In to Workspace
+                    Sign In
                   </Link>
                 </>
               )}

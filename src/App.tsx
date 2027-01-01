@@ -14,6 +14,7 @@ import { AuthPage } from './pages/AuthPage.tsx';
 import { BrandingPage } from './pages/BrandingPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
+import { NotesPage } from './pages/NotesPage.tsx';
 import { PlansPage } from './pages/PlansPage.tsx';
 import { SavedPapersPage } from './pages/SavedPapersPage.tsx';
 import { StudyChatPage } from './pages/StudyChatPage.tsx';
@@ -59,6 +60,14 @@ export default function App() {
                 element={
                   <ProtectedRoute>
                     <SavedPapersPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/notes"
+                element={
+                  <ProtectedRoute>
+                    <NotesPage />
                   </ProtectedRoute>
                 }
               />

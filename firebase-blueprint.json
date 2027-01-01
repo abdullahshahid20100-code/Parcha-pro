@@ -266,6 +266,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["geminiApiKey", "updatedBy", "updatedAt"]
+    },
+    "SharedNote": {
+      "title": "SharedNote",
+      "description": "Admin-published chapter notes entry that makes a chapter's shared Q&A notes visible inside the user Notes menu. Free users can read; paid plans can download A4 PDF.",
+      "type": "object",
+      "properties": {
+        "chapterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chapterNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleUr": { "type": "string", "maxLength": 240 },
+        "questionCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "sharedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chapterId", "classId", "subjectId", "chapterNumber", "title", "questionCount", "isActive", "sharedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -336,6 +355,10 @@
     "/appConfig/{docId}": {
       "schema": { "$ref": "#/entities/AiSettings" },
       "description": "Shared application AI settings (aiSettings doc) readable by signed-in users and writable only by admins."
+    },
+    "/sharedNotes/{chapterId}": {
+      "schema": { "$ref": "#/entities/SharedNote" },
+      "description": "Admin-shared chapter notes catalog keyed by chapterId. Signed-in users read active entries; only admins publish or remove."
     }
   }
 }

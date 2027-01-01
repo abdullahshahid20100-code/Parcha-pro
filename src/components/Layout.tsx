@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
+  BookOpen,
   Building2,
   Crown,
   FilePlus2,
@@ -57,6 +58,7 @@ export function Layout({ title, subtitle, actions, children }: LayoutProps) {
     { to: '/', label: 'Home', icon: Home, end: true },
     { to: '/dashboard', label: 'Paper Builder', icon: FilePlus2, end: false },
     { to: '/saved-papers', label: 'Saved Papers', icon: FolderOpen, end: false },
+    { to: '/notes', label: 'Notes', icon: BookOpen, end: false },
     { to: '/study-chat', label: 'SparkAI', icon: MessageSquareText, end: false },
     { to: '/branding', label: 'School Branding', icon: Building2, end: false },
     { to: '/plans', label: 'Plans & Pricing', icon: Crown, end: false },
