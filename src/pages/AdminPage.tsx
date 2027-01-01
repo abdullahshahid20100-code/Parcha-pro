@@ -1074,66 +1074,113 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       title="Admin Panel"
       subtitle="Manage Classes, Subjects, Chapters, Question Bank, Bulk Imports, and Users"
       actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200 overflow-x-auto max-w-full">
-                {(
-                  [
-                    { k: 'curriculum', label: 'Curriculum' },
-                    { k: 'types', label: `Types & Sections (${mergedQuestionTypes.length})` },
-                    { k: 'questions', label: 'Question Bank' },
-                    { k: 'import', label: 'Bulk Import' },
-                    { k: 'users', label: `Users (${userRows.length})` },
-                    { k: 'alerts', label: 'Alerts' },
-                    { k: 'notify', label: 'Notify & Requests' },
-                    { k: 'ai', label: 'AI Settings' },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.k}
-                    type="button"
-                    onClick={() => setTab(t.k)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+        <button
+          type="button"
+          onClick={lockAdmin}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+          title="Lock admin panel"
+        >
+          <Lock className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Lock</span>
+        </button>
+      }
+    >
+      <div className="max-w-7xl space-y-6">
+        <div
+          className="bg-white border border-slate-200 rounded-lg p-1.5 overflow-x-auto"
+          role="tablist"
+          aria-label="Admin panel sections"
+        >
+          <div className="flex items-center gap-1 min-w-max">
+            {(
+              [
+                { k: 'curriculum', label: 'Curriculum' },
+                { k: 'types', label: `Types & Sections (${mergedQuestionTypes.length})` },
+                { k: 'questions', label: 'Question Bank' },
+                { k: 'import', label: 'Bulk Import' },
+                { k: 'users', label: `Users (${userRows.length})` },
+                { k: 'alerts', label: 'Alerts' },
+                { k: 'notify', label: 'Notify & Requests' },
+                { k: 'ai', label: 'AI Settings' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.k}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.k}
+                onClick={() => setTab(t.k)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  tab === t.k
+                    ? 'bg-[#14532D] text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                {t.k === 'users' && <Users className="w-3.5 h-3.5" />}
+                {t.k === 'alerts' && (
+                  <Bell
+                    className={`w-3.5 h-3.5 ${
                       tab === t.k
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'text-white'
+                        : unreadAlertsCount > 0
+                        ? 'text-red-600'
+                        : ''
+                    }`}
+                  />
+                )}
+                {t.k === 'notify' && (
+                  <Megaphone
+                    className={`w-3.5 h-3.5 ${
+                      tab === t.k
+                        ? 'text-white'
+                        : unreadUserRequestsCount > 0
+                        ? 'text-[#14532D]'
+                        : ''
+                    }`}
+                  />
+                )}
+                {t.k === 'ai' && (
+                  <KeyRound
+                    className={`w-3.5 h-3.5 ${
+                      tab === t.k
+                        ? 'text-white'
+                        : aiKeyMeta.configured
+                        ? 'text-[#14532D]'
+                        : ''
+                    }`}
+                  />
+                )}
+                <span>{t.label}</span>
+                {t.k === 'alerts' && unreadAlertsCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold tabular-nums ${
+                      tab === t.k ? 'bg-white text-red-700' : 'bg-red-600 text-white'
                     }`}
                   >
-                    {t.k === 'users' && <Users className="w-3.5 h-3.5" />}
-                    {t.k === 'alerts' && <Bell className={`w-3.5 h-3.5 ${unreadAlertsCount > 0 ? 'text-red-600' : ''}`} />}
-                    {t.k === 'notify' && (
-                      <Megaphone className={`w-3.5 h-3.5 ${unreadUserRequestsCount > 0 ? 'text-[#14532D]' : ''}`} />
-                    )}
-                    {t.k === 'ai' && <KeyRound className={`w-3.5 h-3.5 ${aiKeyMeta.configured ? 'text-[#14532D]' : ''}`} />}
-                    <span>{t.label}</span>
-                    {t.k === 'alerts' && unreadAlertsCount > 0 && (
-                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
-                        {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
-                      </span>
-                    )}
-                    {t.k === 'notify' && unreadUserRequestsCount > 0 && (
-                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
-                        {unreadUserRequestsCount > 99 ? '99+' : unreadUserRequestsCount}
-                      </span>
-                    )}
-                    {t.k === 'ai' && aiKeyMeta.configured && (
-                      <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" title="Shared key active" />
-                    )}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={lockAdmin}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
-                title="Lock admin panel"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Lock</span>
+                    {unreadAlertsCount > 99 ? '99+' : unreadAlertsCount}
+                  </span>
+                )}
+                {t.k === 'notify' && unreadUserRequestsCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold tabular-nums ${
+                      tab === t.k ? 'bg-white text-red-700' : 'bg-red-600 text-white'
+                    }`}
+                  >
+                    {unreadUserRequestsCount > 99 ? '99+' : unreadUserRequestsCount}
+                  </span>
+                )}
+                {t.k === 'ai' && aiKeyMeta.configured && (
+                  <span
+                    className={`inline-block w-2 h-2 rounded-full ${
+                      tab === t.k ? 'bg-emerald-300' : 'bg-emerald-500'
+                    }`}
+                    title="Shared key active"
+                  />
+                )}
               </button>
-            </div>
-          }
-        >
-          <div className="max-w-7xl space-y-6">
+            ))}
+          </div>
+        </div>
             {!isAdmin && (
               <div className="px-4 py-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md">
                 Note: Your signed-in account ({user?.email}) does not currently have database admin
@@ -2114,7 +2161,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               </div>
             )}
           </section>
-        ) : (
+        ) : tab === 'users' ? (
           <section className="space-y-4">
             {/* Summary Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
@@ -2401,9 +2448,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               )}
             </div>
           </section>
-        )}
-
-        {tab === 'alerts' && (
+        ) : tab === 'alerts' ? (
           <section className="space-y-4">
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -2578,9 +2623,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               )}
             </div>
           </section>
-        )}
-
-        {tab === 'notify' && (
+        ) : tab === 'notify' ? (
           <AdminNotificationsPanel
             adminUid={user?.uid || ''}
             isAdmin={isAdmin}
@@ -2588,9 +2631,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
             userRequests={userRequests}
             onNotice={setNotice}
           />
-        )}
-
-        {tab === 'ai' && (
+        ) : tab === 'ai' ? (
           <section className="max-w-3xl space-y-5">
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -2742,7 +2783,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
               </div>
             </div>
           </section>
-        )}
+        ) : null}
       </div>
 
       <QuestionFormModal
