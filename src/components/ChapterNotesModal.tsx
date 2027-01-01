@@ -32,6 +32,7 @@ import type {
   Question,
   Subject,
 } from '../types/index.ts';
+import { FormattedAnswer } from './FormattedAnswer.tsx';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const OPTION_LETTERS_UR = ['الف', 'ب', 'ج', 'د'];
@@ -725,10 +726,11 @@ export function ChapterNotesModal({
                     : 'border-l-2 border-[#14532D] text-[11.5px] leading-[1.55]'
                 }`}
               >
-                <span className="font-bold text-[#14532D]">
-                  {ansIsUrdu ? 'جواب: ' : 'Ans: '}
-                </span>
-                <span className="whitespace-pre-line">{answerText}</span>
+                <FormattedAnswer
+                  text={answerText}
+                  isUrdu={ansIsUrdu}
+                  prefixLabel={ansIsUrdu ? 'جواب: ' : 'Ans: '}
+                />
               </div>
             ) : (
               <p
