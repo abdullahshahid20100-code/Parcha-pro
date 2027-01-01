@@ -237,11 +237,21 @@ function NotchedField({
   const strVal = String(value ?? '');
   return (
     <div
-      className={`relative border border-black px-2 pt-[7px] pb-[3px] min-h-[30px] flex items-center ${
+      className={`relative overflow-visible border border-black px-2 pt-[8px] pb-[4px] min-h-[31px] flex items-center ${
         align === 'center' ? 'justify-center' : 'justify-start'
       } ${className}`}
     >
-      <span className="absolute -top-[6.5px] left-1.5 bg-white px-1 text-[8.5px] font-bold leading-none text-black whitespace-nowrap">
+      <span
+        style={{
+          top: '-7px',
+          left: '6px',
+          height: '13px',
+          lineHeight: '11px',
+          display: 'inline-flex',
+          alignItems: 'center',
+        }}
+        className="absolute bg-white px-1 text-[8.5px] font-bold text-black whitespace-nowrap"
+      >
         {label}
       </span>
       {editable && onCommit ? (
@@ -686,37 +696,57 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
   // Subtle background watermark: user's uploaded school logo (when present) or default school emblem + ParchaPro app name watermark (Free plan only)
   const renderWatermark = () => {
     if (hideAppBranding && !hasLogo) return null;
+    const wmSrc = hasLogo ? branding!.logoDataUrl! : '/default_school_logo.png';
+    const wmSize = hasLogo ? 360 : 320;
+    const wmText = !hideAppBranding ? 'ParchaPro' : '';
+    const wmAngle = hasLogo ? -18 : -22;
     return (
       <div
-        className="pointer-events-none select-none absolute inset-0 flex flex-col items-center justify-center gap-6 z-0 overflow-hidden"
+        data-pdf-watermark="true"
+        data-watermark-src={wmSrc}
+        data-watermark-text={wmText}
+        data-watermark-has-logo={hasLogo ? '1' : '0'}
+        className="pointer-events-none select-none overflow-hidden"
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '24px',
+          zIndex: 0,
+        }}
         aria-hidden="true"
       >
-        {hasLogo ? (
-          <>
-            <img
-              src={branding!.logoDataUrl}
-              alt=""
-              className="w-[380px] h-[380px] max-w-[64%] max-h-[42%] object-contain opacity-[0.13]"
-            />
-            {!hideAppBranding && (
-              <span className="font-display text-[46px] font-bold uppercase tracking-[0.26em] text-black opacity-[0.14] -rotate-[18deg] whitespace-nowrap">
-                ParchaPro
-              </span>
-            )}
-          </>
-        ) : (
-          <>
-            <img
-              src="/default_school_logo.png"
-              alt=""
-              className="w-[340px] h-[340px] max-w-[58%] max-h-[38%] object-contain opacity-[0.10]"
-            />
-            {!hideAppBranding && (
-              <span className="font-display text-[50px] font-bold uppercase tracking-[0.2em] text-black opacity-[0.14] -rotate-[22deg] whitespace-nowrap">
-                ParchaPro
-              </span>
-            )}
-          </>
+        <img
+          src={wmSrc}
+          alt=""
+          style={{
+            width: `${wmSize}px`,
+            height: `${wmSize}px`,
+            objectFit: 'contain',
+            opacity: hasLogo ? 0.13 : 0.10,
+            flexShrink: 0,
+          }}
+        />
+        {wmText && (
+          <span
+            className="font-display font-bold uppercase text-black whitespace-nowrap"
+            style={{
+              display: 'inline-block',
+              fontSize: hasLogo ? '46px' : '50px',
+              letterSpacing: hasLogo ? '0.26em' : '0.2em',
+              opacity: 0.14,
+              transform: `rotate(${wmAngle}deg)`,
+              transformOrigin: 'center center',
+            }}
+          >
+            {wmText}
+          </span>
         )}
       </div>
     );
@@ -858,7 +888,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
                           {OPTION_LETTERS.map((ltr) => (
                             <span
                               key={ltr}
-                              className="w-[19px] h-[19px] rounded-full border-[1.25px] border-black inline-flex items-center justify-center text-[9.5px] font-bold leading-none shrink-0"
+                              className="w-[19px] h-[19px] rounded-full border-[1.25px] border-black inline-flex items-center justify-center text-center text-[9.5px] font-bold leading-none shrink-0"
                             >
                               {ltr}
                             </span>
@@ -1221,7 +1251,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
 
   const renderSheetFooter = (leftLabel: string, pageIdx: number, totalCount: number) => (
     <div
-      className={`relative z-10 pt-2 border-t border-neutral-300 grid items-center text-[9.5px] text-neutral-700 shrink-0 h-[24px] ${
+      className={`relative z-10 pt-2 border-t border-neutral-300 grid items-center text-[9.5px] leading-tight text-neutral-700 shrink-0 min-h-[26px] ${
         hideAppBranding ? 'grid-cols-2' : 'grid-cols-3'
       }`}
     >
@@ -1263,7 +1293,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           {pageIdx === 0 ? (
             renderPaperHeader(allowEdit)
           ) : (
-            <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
+            <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 min-h-[26px]">
               <span className="truncate flex items-center gap-1.5">
                 <img
                   src={hasLogo ? branding!.logoDataUrl : '/default_school_logo.png'}
@@ -1318,7 +1348,7 @@ export const PaperPreview = forwardRef<PaperPreviewHandle, PaperPreviewProps>(fu
           {pageIdx === 0 ? (
             renderAnswerHeader()
           ) : (
-            <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 h-[26px]">
+            <div className="flex items-center justify-between text-[10.5px] font-semibold text-neutral-700 border-b border-black pb-1.5 mb-2.5 min-h-[26px]">
               <span className="truncate">
                 Answer Key — {title || 'Examination Paper'} (Code: {paperCode})
               </span>

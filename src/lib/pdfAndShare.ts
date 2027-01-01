@@ -1,4 +1,4 @@
-import { toPng } from 'html-to-image';
+import { getFontEmbedCSS, toCanvas } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import type {
   CustomQuestionType,
@@ -13,6 +13,10 @@ import {
 } from './questionTypes.ts';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
+const A4_WIDTH_PX = 794;
+const A4_HEIGHT_PX = 1123;
+
+const imageDataUrlCache = new Map<string, Promise<string>>();
 
 export function buildPdfFilename(
   className: string,
@@ -30,33 +34,314 @@ export function buildPdfFilename(
   return `${safe || `Exam-${suffix}`}.pdf`;
 }
 
-async function renderSheetToPng(el: HTMLElement): Promise<string> {
-  const baseOptions = {
-    width: 794,
-    height: 1123,
-    pixelRatio: 2,
-    backgroundColor: '#ffffff',
-    cacheBust: false,
-    style: {
-      transform: 'none',
-      margin: '0',
-      boxShadow: 'none',
-      border: 'none',
-    },
+function toAbsoluteUrl(src: string): string {
+  if (!src) return '';
+  if (src.startsWith('data:') || src.startsWith('blob:')) return src;
+  try {
+    return new URL(src, window.location.href).href;
+  } catch {
+    return src;
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not convert image blob to data URL'));
+      }
+    };
+    reader.onerror = () => reject(new Error('FileReader failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function resolveImageAsDataUrl(rawSrc: string): Promise<string> {
+  if (!rawSrc) return '';
+  if (rawSrc.startsWith('data:')) return rawSrc;
+
+  const absUrl = toAbsoluteUrl(rawSrc);
+  const cached = imageDataUrlCache.get(absUrl);
+  if (cached) return cached;
+
+  const promise = (async () => {
+    try {
+      const response = await fetch(absUrl, {
+        mode: absUrl.startsWith(window.location.origin) ? 'same-origin' : 'cors',
+        credentials: 'same-origin',
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      return await blobToDataUrl(blob);
+    } catch {
+      return rawSrc;
+    }
+  })();
+
+  imageDataUrlCache.set(absUrl, promise);
+  return promise;
+}
+
+function loadHtmlImage(src: string, timeoutMs = 5000): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => finish(img.naturalWidth > 0 ? img : null);
+    img.onerror = () => finish(null);
+    img.src = src;
+  });
+}
+
+async function waitForImgDecode(img: HTMLImageElement, timeoutMs = 3500): Promise<void> {
+  const waitLoad = async () => {
+    if (!img.complete) {
+      await new Promise<void>((resolve) => {
+        img.addEventListener('load', () => resolve(), { once: true });
+        img.addEventListener('error', () => resolve(), { once: true });
+      });
+    }
+    if (typeof img.decode === 'function') {
+      try {
+        await img.decode();
+      } catch {
+        // Ignore decode rejections for fallback safety
+      }
+    }
   };
+  await Promise.race([
+    waitLoad(),
+    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+async function inlineAndDecodeImages(root: HTMLElement): Promise<void> {
+  const imgs = Array.from(root.querySelectorAll<HTMLImageElement>('img'));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const rawSrc = img.getAttribute('src') || img.src || '';
+      if (!rawSrc) return;
+      const dataUrl = await resolveImageAsDataUrl(rawSrc);
+      img.setAttribute('loading', 'eager');
+      img.setAttribute('decoding', 'sync');
+      if (dataUrl && img.getAttribute('src') !== dataUrl) {
+        img.setAttribute('src', dataUrl);
+      }
+      await waitForImgDecode(img);
+    })
+  );
+}
+
+function drawSpacedCenteredText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  letterSpacing: number
+): void {
+  const chars = Array.from(text);
+  if (chars.length === 0) return;
+  const widths = chars.map((ch) => ctx.measureText(ch).width);
+  const totalWidth =
+    widths.reduce((sum, w) => sum + w, 0) + letterSpacing * Math.max(0, chars.length - 1);
+  let cursorX = -totalWidth / 2;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < chars.length; i += 1) {
+    ctx.fillText(chars[i], cursorX, 0);
+    cursorX += widths[i] + letterSpacing;
+  }
+}
+
+async function compositeWatermarkBehindContent(
+  contentCanvas: HTMLCanvasElement,
+  ratio: number,
+  watermarkMeta: { src: string; text: string; hasLogo: boolean } | null
+): Promise<HTMLCanvasElement> {
+  const outW = Math.round(A4_WIDTH_PX * ratio);
+  const outH = Math.round(A4_HEIGHT_PX * ratio);
+  const out = document.createElement('canvas');
+  out.width = outW;
+  out.height = outH;
+
+  const ctx = out.getContext('2d');
+  if (!ctx) return contentCanvas;
+
+  // 1. Crisp pure white page background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, outW, outH);
+
+  // 2. Mathematically dead-center watermark behind the paper content
+  if (watermarkMeta && (watermarkMeta.src || watermarkMeta.text)) {
+    const hasText = Boolean(watermarkMeta.text.trim());
+    const centerX = outW / 2;
+    const logoCenterY = hasText ? outH / 2 - 42 * ratio : outH / 2;
+
+    if (watermarkMeta.src) {
+      const dataUrl = await resolveImageAsDataUrl(watermarkMeta.src);
+      const wmImg = await loadHtmlImage(dataUrl);
+      if (wmImg && wmImg.naturalWidth > 0 && wmImg.naturalHeight > 0) {
+        const boxSize = (watermarkMeta.hasLogo ? 360 : 320) * ratio;
+        const aspect = wmImg.naturalWidth / wmImg.naturalHeight;
+        let drawW = boxSize;
+        let drawH = boxSize;
+        if (aspect > 1) {
+          drawH = boxSize / aspect;
+        } else if (aspect < 1) {
+          drawW = boxSize * aspect;
+        }
+        ctx.save();
+        ctx.globalAlpha = watermarkMeta.hasLogo ? 0.13 : 0.10;
+        ctx.drawImage(wmImg, centerX - drawW / 2, logoCenterY - drawH / 2, drawW, drawH);
+        ctx.restore();
+      }
+    }
+
+    if (hasText) {
+      const textLabel = watermarkMeta.text.trim().toUpperCase();
+      const fontSize = (watermarkMeta.hasLogo ? 46 : 50) * ratio;
+      const angleDeg = watermarkMeta.hasLogo ? -18 : -22;
+      const letterSpacing = (watermarkMeta.hasLogo ? 10 : 9) * ratio;
+      const textCenterY = watermarkMeta.src ? outH / 2 + 190 * ratio : outH / 2;
+
+      ctx.save();
+      ctx.translate(centerX, textCenterY);
+      ctx.rotate((angleDeg * Math.PI) / 180);
+      ctx.globalAlpha = 0.14;
+      ctx.fillStyle = '#000000';
+      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif`;
+      drawSpacedCenteredText(ctx, textLabel, letterSpacing);
+      ctx.restore();
+    }
+  }
+
+  // 3. Draw crisp page content (header logo, text, borders, OMR bubbles, footer) on top
+  ctx.drawImage(contentCanvas, 0, 0, outW, outH);
+  return out;
+}
+
+async function renderSheetToDataUrl(
+  el: HTMLElement,
+  cachedFontCss: string | undefined
+): Promise<string> {
+  // Clone into a fixed (0, 0) zero-size viewport sandbox so mobile Safari/Chrome
+  // never miscalculate SVG <foreignObject> paint coordinates from left: -12000px.
+  const sandbox = document.createElement('div');
+  sandbox.style.position = 'fixed';
+  sandbox.style.left = '0';
+  sandbox.style.top = '0';
+  sandbox.style.width = '0';
+  sandbox.style.height = '0';
+  sandbox.style.overflow = 'hidden';
+  sandbox.style.pointerEvents = 'none';
+  sandbox.style.zIndex = '9999';
+  sandbox.setAttribute('aria-hidden', 'true');
+
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.style.width = `${A4_WIDTH_PX}px`;
+  clone.style.height = `${A4_HEIGHT_PX}px`;
+  clone.style.margin = '0';
+  clone.style.transform = 'none';
+  clone.style.boxShadow = 'none';
+  clone.style.border = 'none';
+  clone.style.position = 'relative';
+  clone.style.left = '0';
+  clone.style.top = '0';
+  clone.style.background = 'transparent';
+  clone.style.backgroundColor = 'transparent';
+  clone.style.setProperty('-webkit-text-size-adjust', '100%');
+  clone.style.setProperty('text-size-adjust', '100%');
+
+  // Extract watermark metadata and remove the DOM watermark so it is composited
+  // mathematically dead-center on Canvas 2D (immune to mobile CSS/SVG rotate bugs).
+  const wmEl = clone.querySelector<HTMLElement>('[data-pdf-watermark="true"]');
+  let watermarkMeta: { src: string; text: string; hasLogo: boolean } | null = null;
+  if (wmEl) {
+    watermarkMeta = {
+      src: wmEl.getAttribute('data-watermark-src') || '',
+      text: wmEl.getAttribute('data-watermark-text') || '',
+      hasLogo: wmEl.getAttribute('data-watermark-has-logo') === '1',
+    };
+    wmEl.remove();
+  }
+
+  sandbox.appendChild(clone);
+  document.body.appendChild(sandbox);
 
   try {
-    return await toPng(el, baseOptions);
-  } catch {
-    // Fallback if a browser blocks reading cross-origin font CSS rules
-    return await toPng(el, { ...baseOptions, skipFonts: true });
+    await inlineAndDecodeImages(clone);
+
+    const captureAttempts: Array<{ ratio: number; skipFonts: boolean }> = [
+      { ratio: 2, skipFonts: false },
+      { ratio: 1.5, skipFonts: false },
+      { ratio: 1.5, skipFonts: true },
+    ];
+
+    let capturedCanvas: HTMLCanvasElement | null = null;
+    let usedRatio = 2;
+
+    for (const attempt of captureAttempts) {
+      try {
+        const canvas = await toCanvas(clone, {
+          width: A4_WIDTH_PX,
+          height: A4_HEIGHT_PX,
+          pixelRatio: attempt.ratio,
+          skipAutoScale: true,
+          cacheBust: false,
+          waitForFonts: !attempt.skipFonts,
+          skipFonts: attempt.skipFonts,
+          fontEmbedCSS: !attempt.skipFonts && cachedFontCss ? cachedFontCss : undefined,
+          stabilizationAttempts: 2,
+          style: {
+            width: `${A4_WIDTH_PX}px`,
+            height: `${A4_HEIGHT_PX}px`,
+            margin: '0',
+            transform: 'none',
+            boxShadow: 'none',
+            border: 'none',
+            background: 'transparent',
+            backgroundColor: 'transparent',
+          },
+        });
+        capturedCanvas = canvas;
+        usedRatio = attempt.ratio;
+        break;
+      } catch {
+        // Retry with lower ratio or skipFonts fallback for constrained mobile browsers
+      }
+    }
+
+    if (!capturedCanvas) {
+      throw new Error('Could not render PDF page on this device.');
+    }
+
+    const finalCanvas = await compositeWatermarkBehindContent(
+      capturedCanvas,
+      usedRatio,
+      watermarkMeta
+    );
+    return finalCanvas.toDataURL('image/png');
+  } finally {
+    sandbox.remove();
   }
 }
 
 /**
  * Renders one or more exact 794x1123 (A4 portrait) DOM sheet elements into a
  * multi-page A4 PDF Blob using browser-native font shaping so Urdu Nastaliq
- * ligatures and Tailwind v4 colors render accurately.
+ * ligatures render accurately, with inlined logos and Canvas-centered watermarks
+ * for reliable output on both mobile and desktop browsers.
  */
 export async function captureSheetsToPdfBlob(sheetElements: HTMLElement[]): Promise<Blob> {
   if (sheetElements.length === 0) {
@@ -71,6 +356,18 @@ export async function captureSheetsToPdfBlob(sheetElements: HTMLElement[]): Prom
     }
   }
 
+  // Pre-embed fonts once and share across all pages (faster + avoids per-page CORS errors)
+  let cachedFontCss: string | undefined;
+  try {
+    const fontCssPromise = getFontEmbedCSS(sheetElements[0], { cacheBust: false });
+    cachedFontCss = await Promise.race([
+      fontCssPromise,
+      new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 5000)),
+    ]);
+  } catch {
+    cachedFontCss = undefined;
+  }
+
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -79,7 +376,7 @@ export async function captureSheetsToPdfBlob(sheetElements: HTMLElement[]): Prom
   });
 
   for (let i = 0; i < sheetElements.length; i += 1) {
-    const imgData = await renderSheetToPng(sheetElements[i]);
+    const imgData = await renderSheetToDataUrl(sheetElements[i], cachedFontCss);
     if (i > 0) pdf.addPage('a4', 'portrait');
     pdf.addImage(imgData, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
   }
@@ -96,7 +393,8 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  // Keep blob URL alive longer on mobile browsers so downloads never truncate
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 export interface AnswerKeyShareMeta {
