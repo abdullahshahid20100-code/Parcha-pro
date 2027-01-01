@@ -128,10 +128,18 @@ export function QuestionFormModal({
       filterTypesForSubject(
         resolvedTypes,
         currentSubjectObj,
-        initialQuestion ? [initialQuestion.type] : [type]
+        initialQuestion ? [initialQuestion.type] : []
       ),
-    [resolvedTypes, currentSubjectObj, initialQuestion, type]
+    [resolvedTypes, currentSubjectObj, initialQuestion]
   );
+
+  // Reset selected type when switching subject on a new question if old type does not apply
+  useEffect(() => {
+    if (!open || initialQuestion) return;
+    if (availableTypes.length > 0 && !availableTypes.some((t) => t.key === type)) {
+      setType(availableTypes[0].key);
+    }
+  }, [open, initialQuestion, availableTypes, type]);
 
   if (!open) return null;
 

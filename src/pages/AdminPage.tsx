@@ -20,10 +20,10 @@ import {
   Users,
 } from 'lucide-react';
 import { AdminPasscodeGate } from '../components/AdminPasscodeGate.tsx';
+import { AdminQuestionBank } from '../components/AdminQuestionBank.tsx';
 import { ImageQuestionExtractorModal } from '../components/ImageQuestionExtractorModal.tsx';
 import { Layout } from '../components/Layout.tsx';
 import { QuestionFormModal } from '../components/QuestionFormModal.tsx';
-import { BilingualText } from '../components/UrduText.tsx';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import {
   bulkImportQuestions,
@@ -36,7 +36,6 @@ import {
   deleteChapter,
   deleteClass,
   deleteModerationAlert,
-  deleteQuestion,
   deleteQuestionType,
   deleteSubject,
   getSharedAiSettingsMeta,
@@ -46,7 +45,6 @@ import {
   listClasses,
   listModerationAlerts,
   listProfiles,
-  listQuestions,
   listQuestionTypes,
   listSubjects,
   listUserDevices,
@@ -75,11 +73,13 @@ import {
 } from '../lib/plans.ts';
 import {
   DEFAULT_QUESTION_TYPES,
+  doesSubjectMatchToken,
   getQuestionTypeMeta,
   mergeQuestionTypes,
   PRESET_QUESTION_TYPES,
   resolveImportTypeKey,
   slugifyQuestionTypeKey,
+  splitSubjectKeywords,
   type PresetQuestionTypeTemplate,
 } from '../lib/questionTypes.ts';
 import type {
@@ -141,7 +141,6 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [customTypeDocs, setCustomTypeDocs] = useState<CustomQuestionType[]>([]);
-  const [questions, setQuestions] = useState<Question[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [brandings, setBrandings] = useState<SchoolBranding[]>([]);
   const [usages, setUsages] = useState<UserUsage[]>([]);
@@ -191,8 +190,8 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
   // Question Bank filters + modal
   const [qFilterClass, setQFilterClass] = useState('');
   const [qFilterSubj, setQFilterSubj] = useState('');
-  const [qFilterType, setQFilterType] = useState<'all' | QuestionType>('all');
-  const [qSearch, setQSearch] = useState('');
+  const [qDefaultChapterId, setQDefaultChapterId] = useState('');
+  const [questionBankRefreshKey, setQuestionBankRefreshKey] = useState(0);
   const [modalOpen, setModalOpen] = useState(false);
   const [imageModalOpen, setImageModalOpen] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
@@ -217,6 +216,37 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     [customTypeDocs]
   );
 
+  const uniqueSubjectNames = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    subjects.forEach((s) => {
+      const clean = (s.name || '').trim();
+      const key = clean.toLowerCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        list.push(clean);
+      }
+    });
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [subjects]);
+
+  const toggleSubjectKeyword = (name: string) => {
+    const current = splitSubjectKeywords(typeSubjectKeywords);
+    const exists = current.some((tok) => tok.toLowerCase() === name.toLowerCase());
+    const next = exists
+      ? current.filter((tok) => tok.toLowerCase() !== name.toLowerCase())
+      : [...current, name];
+    setTypeSubjectKeywords(next.join(', '));
+  };
+
+  const matchedTypeSubjectPreview = useMemo(() => {
+    const tokens = splitSubjectKeywords(typeSubjectKeywords);
+    if (tokens.length === 0) return null;
+    return uniqueSubjectNames.filter((name) =>
+      tokens.some((tok) => doesSubjectMatchToken(name, tok))
+    );
+  }, [typeSubjectKeywords, uniqueSubjectNames]);
+
   // Bulk import state
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importClassId, setImportClassId] = useState('');
@@ -230,12 +260,11 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     if (!user) return;
     setLoading(true);
     try {
-      const [cls, sub, chap, qTypes, qs, profs, brands, usageList] = await Promise.all([
+      const [cls, sub, chap, qTypes, profs, brands, usageList] = await Promise.all([
         listClasses(true),
         listSubjects(undefined, true),
         listChapters(undefined, true),
         listQuestionTypes(true).catch(() => []),
-        listQuestions(user.uid, isAdmin),
         isAdmin ? listProfiles() : Promise.resolve([]),
         isAdmin ? listAllSchoolBranding() : Promise.resolve([]),
         isAdmin ? listAllUserUsage().catch(() => []) : Promise.resolve([]),
@@ -244,7 +273,6 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       setSubjects(sub);
       setChapters(chap);
       setCustomTypeDocs(qTypes);
-      setQuestions(qs);
       setProfiles(profs);
       setBrandings(brands);
       setUsages(usageList);
@@ -635,17 +663,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       await createQuestion(user.uid, { ...input, visibility: input.visibility || 'shared' });
       setNotice({ tone: 'success', text: 'Question added to bank.' });
     }
-    await loadAll();
-  };
-
-  const handleDeleteQuestion = async (q: Question) => {
-    try {
-      await deleteQuestion(q.id);
-      setQuestions((prev) => prev.filter((item) => item.id !== q.id));
-      setNotice({ tone: 'success', text: 'Question deleted.' });
-    } catch (err) {
-      setNotice({ tone: 'error', text: parseUserFacingError(err) });
-    }
+    setQuestionBankRefreshKey((k) => k + 1);
   };
 
   // Custom Question Type CRUD handlers
@@ -906,7 +924,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
       if (res.imported > 0) {
         setParsedRows([]);
         setImportRawText('');
-        await loadAll();
+        setQuestionBankRefreshKey((k) => k + 1);
       }
     } catch (err) {
       setNotice({ tone: 'error', text: parseUserFacingError(err) });
@@ -960,20 +978,6 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
     a.click();
     URL.revokeObjectURL(url);
   };
-
-  const filteredQuestions = useMemo(() => {
-    const term = qSearch.trim().toLowerCase();
-    return questions.filter((q) => {
-      if (qFilterClass && q.classId !== qFilterClass) return false;
-      if (qFilterSubj && q.subjectId !== qFilterSubj) return false;
-      if (qFilterType !== 'all' && q.type !== qFilterType) return false;
-      if (!term) return true;
-      return (
-        q.questionText.toLowerCase().includes(term) ||
-        (q.questionTextUr || '').toLowerCase().includes(term)
-      );
-    });
-  }, [questions, qFilterClass, qFilterSubj, qFilterType, qSearch]);
 
   const validImportCount = parsedRows.filter((r) => r.valid).length;
 
@@ -1668,18 +1672,60 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Show Only For Subjects Containing (optional, comma-separated)
+                    Show Only For These Subjects (leave blank for ALL subjects)
                   </label>
                   <input
                     type="text"
                     maxLength={200}
                     value={typeSubjectKeywords}
                     onChange={(e) => setTypeSubjectKeywords(e.target.value)}
-                    placeholder="e.g., Grammar (or leave blank for all subjects)"
+                    placeholder="e.g., Physics  OR  Urdu, Islamiat (blank = all subjects)"
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-[#14532D]"
                   />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Example: Type <code className="font-mono">grammar</code> so Story / Letter only show when building an Urdu Grammar or English Grammar paper. Leave blank to show on every subject matching the Language Scope.
+                  {uniqueSubjectNames.length > 0 && (
+                    <div className="mt-2 space-y-1">
+                      <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                        Click a subject name to add/remove:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {uniqueSubjectNames.map((name) => {
+                          const tokens = splitSubjectKeywords(typeSubjectKeywords);
+                          const selected = tokens.some(
+                            (tok) => doesSubjectMatchToken(name, tok)
+                          );
+                          return (
+                            <button
+                              key={name}
+                              type="button"
+                              onClick={() => toggleSubjectKeyword(name)}
+                              className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                                selected
+                                  ? 'bg-[#14532D] text-white border-[#14532D]'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-[#14532D]/50'
+                              }`}
+                            >
+                              {selected ? '✓ ' : '+ '}
+                              {name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  <p className="text-[11px] mt-1.5 text-slate-500">
+                    {matchedTypeSubjectPreview === null ? (
+                      <>
+                        Blank = this type shows on <strong>ALL subjects</strong> (matching Language Scope).
+                      </>
+                    ) : matchedTypeSubjectPreview.length > 0 ? (
+                      <span className="text-[#14532D] font-medium">
+                        Will show ONLY in: {matchedTypeSubjectPreview.join(', ')}
+                      </span>
+                    ) : (
+                      <span className="text-amber-700 font-medium">
+                        No existing subject matches &ldquo;{typeSubjectKeywords}&rdquo; yet — check spelling or click a subject above.
+                      </span>
+                    )}
                   </p>
                 </div>
 
@@ -1810,169 +1856,35 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
             </section>
           </div>
         ) : tab === 'questions' ? (
-          <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Question Bank ({filteredQuestions.length})
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={chapters.length === 0}
-                  onClick={() => setImageModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#14532D] bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>Import from Image</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={chapters.length === 0}
-                  onClick={() => {
-                    setEditingQuestion(null);
-                    setModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#14532D] rounded-md hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Question</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <select
-                value={qFilterClass}
-                onChange={(e) => {
-                  setQFilterClass(e.target.value);
-                  setQFilterSubj('');
-                }}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">All Classes</option>
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={qFilterSubj}
-                onChange={(e) => setQFilterSubj(e.target.value)}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">All Subjects</option>
-                {subjects
-                  .filter((s) => !qFilterClass || s.classId === qFilterClass)
-                  .map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-              </select>
-              <select
-                value={qFilterType}
-                onChange={(e) => setQFilterType(e.target.value as 'all' | QuestionType)}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="all">All Types</option>
-                {mergedQuestionTypes.map((t) => (
-                  <option key={t.key} value={t.key}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={qSearch}
-                  onChange={(e) => setQSearch(e.target.value)}
-                  placeholder="Search text..."
-                  className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-            </div>
-
-            {filteredQuestions.length === 0 ? (
-              <p className="py-12 text-center text-sm text-slate-500">
-                {chapters.length === 0
-                  ? 'Add at least one Class, Subject, and Chapter in the Curriculum tab first.'
-                  : 'No questions found. Click Add Question or use Bulk Import.'}
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-200 border-t border-slate-200">
-                {filteredQuestions.map((q) => {
-                  const cls = classes.find((c) => c.id === q.classId);
-                  const subj = subjects.find((s) => s.id === q.subjectId);
-                  const ch = chapters.find((c) => c.id === q.chapterId);
-                  const typeMeta = getQuestionTypeMeta(mergedQuestionTypes, q.type);
-                  return (
-                    <div key={q.id} className="py-4 flex items-start justify-between gap-4">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-xs text-slate-500">
-                          {typeMeta.label}
-                          <span aria-hidden="true"> · </span>
-                          {cls?.name} / {subj?.name} / Ch {ch?.chapterNumber}
-                          <span aria-hidden="true"> · </span>
-                          <span className="tabular-nums">{q.marks}m</span>
-                          <span aria-hidden="true"> · </span>
-                          <span className="capitalize">{q.visibility}</span>
-                        </div>
-                        <BilingualText
-                          text={q.questionText}
-                          textUr={q.questionTextUr}
-                          language={q.language}
-                          className="text-sm text-slate-900"
-                          urduClassName="text-base text-slate-900"
-                        />
-                        {q.type === 'mcq' && q.options && q.options.length > 0 && (
-                          <div
-                            dir={q.language === 'ur' ? 'rtl' : 'ltr'}
-                            className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 pt-0.5"
-                          >
-                            {q.options.map((opt, idx) => (
-                              <span
-                                key={idx}
-                                className={
-                                  idx === q.correctOptionIndex
-                                    ? 'font-semibold text-[#14532D]'
-                                    : ''
-                                }
-                              >
-                                ({['A', 'B', 'C', 'D'][idx]}) {opt}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingQuestion(q);
-                            setModalOpen(true);
-                          }}
-                          className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
-                          aria-label="Edit question"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteQuestion(q)}
-                          className="p-1.5 text-slate-500 hover:text-red-700 rounded"
-                          aria-label="Delete question"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          <AdminQuestionBank
+            uid={user?.uid || ''}
+            isAdmin={isAdmin}
+            classes={classes}
+            subjects={subjects}
+            chapters={chapters}
+            questionTypes={mergedQuestionTypes}
+            selectedClassId={qFilterClass}
+            selectedSubjectId={qFilterSubj}
+            onSelectClass={setQFilterClass}
+            onSelectSubject={setQFilterSubj}
+            onAddQuestion={(chapterId) => {
+              setEditingQuestion(null);
+              setQDefaultChapterId(chapterId || '');
+              setModalOpen(true);
+            }}
+            onEditQuestion={(q) => {
+              setEditingQuestion(q);
+              setQDefaultChapterId(q.chapterId);
+              setModalOpen(true);
+            }}
+            onOpenImageImport={(chapterId) => {
+              setQDefaultChapterId(chapterId || '');
+              setImageModalOpen(true);
+            }}
+            onNotice={setNotice}
+            onCatalogMutated={loadAll}
+            refreshKey={questionBankRefreshKey}
+          />
         ) : tab === 'import' ? (
           <section className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
@@ -2790,6 +2702,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
         initialQuestion={editingQuestion}
         defaultClassId={qFilterClass}
         defaultSubjectId={qFilterSubj}
+        defaultChapterId={qDefaultChapterId}
         allowVisibilityToggle
         defaultVisibility="shared"
       />
@@ -2804,7 +2717,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
             tone: res.failed > 0 ? 'error' : 'success',
             text: `Imported ${res.imported} question(s) from image${res.failed > 0 ? `, ${res.failed} failed` : ''}.`,
           });
-          if (res.imported > 0) await loadAll();
+          if (res.imported > 0) setQuestionBankRefreshKey((k) => k + 1);
         }}
         classes={classes}
         subjects={subjects}
@@ -2812,7 +2725,7 @@ function AdminPanelInner({ lockAdmin }: { lockAdmin: () => void }) {
         questionTypes={mergedQuestionTypes}
         defaultClassId={qFilterClass || importClassId}
         defaultSubjectId={qFilterSubj || importSubjectId}
-        defaultChapterId={importChapterId}
+        defaultChapterId={qDefaultChapterId || importChapterId}
         allowVisibilityToggle
         defaultVisibility="shared"
         commitLabel="Save to Question Bank"

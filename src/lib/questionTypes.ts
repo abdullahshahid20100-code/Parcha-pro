@@ -248,93 +248,33 @@ export function resolveEffectiveSubjectLanguage(subject?: Subject | null): 'en' 
   return 'bilingual';
 }
 
-const ISLAMIC_SUBJECT_TOKENS = [
-  'quran',
-  'tarjuma',
-  'islamiyat',
-  'islamiat',
-  'islamic',
-  'deenyat',
-  'diniyat',
-  'hadith',
-  'hadees',
-  'arabic',
-  'اسلامیات',
-  'قرآن',
-  'ترجمۃ',
-  'حدیث',
-  'عربی',
-  'دینیات',
-];
+export function normalizeSubjectToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '') // strip Arabic/Urdu diacritics
+    .replace(/[-_/.,()[\]]+/g, ' ')
+    .replace(/\bislamiyat\b/g, 'islamiat')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-const URDU_LIT_SUBJECT_TOKENS = [
-  'urdu',
-  'اردو',
-  'quran',
-  'tarjuma',
-  'islamiyat',
-  'islamiat',
-  'اسلامیات',
-  'ترجمۃ',
-  'arabic',
-  'عربی',
-  'persian',
-  'فارسی',
-];
+export function splitSubjectKeywords(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,،;\n]+/)
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
 
-const LANGUAGE_SUBJECT_TOKENS = [
-  'english',
-  'urdu',
-  'اردو',
-  'grammar',
-  'composition',
-  'قواعد',
-  'qawaid',
-  'quran',
-  'tarjuma',
-  'islamiyat',
-  'islamiat',
-  'اسلامیات',
-  'ترجمۃ',
-  'arabic',
-  'عربی',
-];
-
-const COMPOSITION_SUBJECT_TOKENS = [
-  'english',
-  'urdu',
-  'اردو',
-  'grammar',
-  'composition',
-  'قواعد',
-  'qawaid',
-];
-
-function getSmartFallbackTokens(typeConfig: CustomQuestionType): string[] | null {
-  const combined = `${typeConfig.key || ''} ${typeConfig.label || ''} ${typeConfig.short || ''}`.toLowerCase();
-
-  if (/\b(ayat|ayats|ayah|surah|hadith|hadees|tarjuma|quran)\b/.test(combined) || /آیات|آیت|حدیث|ترجمہ|قرآن/.test(combined)) {
-    return ISLAMIC_SUBJECT_TOKENS;
-  }
-  if (typeConfig.key === 'grammar_en') {
-    return ['english'];
-  }
-  if (typeConfig.key === 'grammar_ur') {
-    return ['urdu', 'اردو'];
-  }
-  if (/\b(tashreeh|ashaar|ghazal|nazam|sabaq|markazi)\b/.test(combined) || /تشریح|اشعار|غزل|نظم|سبق/.test(combined)) {
-    return URDU_LIT_SUBJECT_TOKENS;
-  }
-  if (/\b(khulasa|summary)\b/.test(combined) || /خلاصہ/.test(combined)) {
-    return ['urdu', 'اردو', 'english', 'islamiyat', 'islamiat', 'quran', 'tarjuma', 'اسلامیات', 'ترجمۃ'];
-  }
-  if (/\b(story|letter|application|essay|paragraph|dialogue|comprehension|idiom|pair_of_words)\b/.test(combined) || /کہانی|خط|درخواست|مضمون/.test(combined)) {
-    return COMPOSITION_SUBJECT_TOKENS;
-  }
-  if (isWordsMeaningType(typeConfig.key) || /word.*meaning|الفاظ\s*معنی/.test(combined)) {
-    return LANGUAGE_SUBJECT_TOKENS;
-  }
-  return null;
+export function doesSubjectMatchToken(subjectNameRaw: string, tokenRaw: string): boolean {
+  const normSubj = normalizeSubjectToken(subjectNameRaw);
+  const normTok = normalizeSubjectToken(tokenRaw);
+  if (!normSubj || !normTok) return false;
+  if (normSubj === normTok) return true;
+  const paddedSubj = ` ${normSubj} `;
+  const paddedTok = ` ${normTok} `;
+  return paddedSubj.includes(paddedTok);
 }
 
 export function matchesSubjectForType(
@@ -342,55 +282,19 @@ export function matchesSubjectForType(
   subject?: Subject | null
 ): boolean {
   if (!subject) return true;
+
+  // 1. If the admin explicitly specified subject name(s), honor them strictly
+  //    (do not let languageScope or hardcoded guesses block or override them).
+  const tokens = splitSubjectKeywords(typeConfig.subjectKeywords);
+  if (tokens.length > 0) {
+    return tokens.some((tok) => doesSubjectMatchToken(subject.name || '', tok));
+  }
+
+  // 2. If no subject restriction was written, show the type on all subjects
+  //    matching its explicit languageScope (default 'all' shows everywhere).
   const effLang = resolveEffectiveSubjectLanguage(subject);
-  const subjName = (subject.name || '').toLowerCase();
-  const isEnglishSubject =
-    (subjName.includes('english') || /\beng\b/.test(subjName)) &&
-    !subjName.includes('urdu') &&
-    !subjName.includes('اردو');
-  const isUrduSubject =
-    (subjName.includes('urdu') || subjName.includes('اردو')) &&
-    !subjName.includes('english');
-
-  // Hard guard: English Grammar ONLY with English; Urdu Grammar ONLY with Urdu
-  const combinedType = `${typeConfig.key || ''} ${typeConfig.label || ''} ${typeConfig.short || ''}`.toLowerCase();
-  const isEnglishGrammarType =
-    typeConfig.key === 'grammar_en' ||
-    /english\s*grammar|en\s*grammar|انگریزی\s*گرامر/.test(combinedType);
-  const isUrduGrammarType =
-    typeConfig.key === 'grammar_ur' ||
-    /urdu\s*grammar|ur\s*grammar|اردو\s*(گرامر|قواعد)/.test(combinedType);
-
-  if (isEnglishGrammarType) return isEnglishSubject;
-  if (isUrduGrammarType) return isUrduSubject;
-
   if (effLang === 'ur' && typeConfig.languageScope === 'en') return false;
   if (effLang === 'en' && typeConfig.languageScope === 'ur') return false;
-
-  const isPureEnglishSubject = isEnglishSubject && !subjName.includes('quran') && !subjName.includes('islami');
-
-  // Hard guard: Quranic / Ayat types never belong on English subjects
-  const isIslamicType =
-    /\b(ayat|ayats|ayah|surah|hadith|hadees|tarjuma|quran)\b/.test(combinedType) ||
-    /آیات|آیت|حدیث|ترجمہ|قرآن/.test(combinedType);
-  if (isIslamicType && isPureEnglishSubject) return false;
-
-  const keywordsRaw = (typeConfig.subjectKeywords || '').trim();
-  if (keywordsRaw) {
-    const tokens = keywordsRaw
-      .split(',')
-      .map((k) => k.trim().toLowerCase())
-      .filter(Boolean);
-    if (tokens.length > 0) {
-      return tokens.some((tok) => subjName.includes(tok));
-    }
-  }
-
-  // Smart fallback even if an existing Firestore type document has empty subjectKeywords
-  const fallbackTokens = getSmartFallbackTokens(typeConfig);
-  if (fallbackTokens) {
-    return fallbackTokens.some((tok) => subjName.includes(tok));
-  }
 
   return true;
 }

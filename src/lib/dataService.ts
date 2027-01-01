@@ -815,6 +815,119 @@ export async function deleteQuestion(questionId: string): Promise<void> {
   }
 }
 
+export async function listAllQuestionsForSubject(
+  uid: string,
+  isAdminUser: boolean,
+  classId: string,
+  subjectId: string
+): Promise<Question[]> {
+  const path = 'questions';
+  try {
+    const results = new Map<string, Question>();
+
+    if (isAdminUser) {
+      // Single-field equality filter avoids composite index requirements across Firestore editions
+      const snap = await getDocs(
+        query(collection(db, path), where('subjectId', '==', subjectId), limit(1500))
+      );
+      snap.docs.forEach((d) => {
+        const q = { id: d.id, ...(d.data() as Omit<Question, 'id'>) };
+        if (!classId || q.classId === classId) {
+          results.set(d.id, q);
+        }
+      });
+    } else {
+      const [sharedSnap, privateSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, path),
+            where('visibility', '==', 'shared'),
+            where('subjectId', '==', subjectId),
+            limit(600)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, path),
+            where('ownerId', '==', uid),
+            where('subjectId', '==', subjectId),
+            limit(400)
+          )
+        ),
+      ]);
+      sharedSnap.docs.forEach((d) => {
+        const q = { id: d.id, ...(d.data() as Omit<Question, 'id'>) };
+        if (!classId || q.classId === classId) {
+          results.set(d.id, q);
+        }
+      });
+      privateSnap.docs.forEach((d) => {
+        const q = { id: d.id, ...(d.data() as Omit<Question, 'id'>) };
+        if (!classId || q.classId === classId) {
+          results.set(d.id, q);
+        }
+      });
+    }
+
+    return Array.from(results.values()).sort(
+      (a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteChapterWithQuestions(options: {
+  chapterId: string;
+  subjectId: string;
+  deleteChapterDoc: boolean;
+  onProgress?: (deletedSoFar: number) => void;
+}): Promise<{ deletedQuestions: number; chapterDeleted: boolean }> {
+  const { chapterId, subjectId, deleteChapterDoc, onProgress } = options;
+  const questionsPath = 'questions';
+  let deletedQuestions = 0;
+
+  try {
+    // Delete all questions in this chapter in safe batches (Firestore max 500 ops/batch)
+    const MAX_BATCHES = 15;
+    for (let i = 0; i < MAX_BATCHES; i += 1) {
+      const snap = await getDocs(
+        query(collection(db, questionsPath), where('chapterId', '==', chapterId), limit(400))
+      );
+      if (snap.empty) break;
+
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+
+      deletedQuestions += snap.docs.length;
+      if (onProgress) onProgress(deletedQuestions);
+
+      if (snap.docs.length < 400) break;
+    }
+
+    // Best-effort cleanup of chapter rotation history doc if present
+    if (subjectId && chapterId) {
+      try {
+        await deleteDoc(doc(db, 'chapterRotation', `${subjectId}_${chapterId}`));
+      } catch {
+        // Non-fatal: doc may not exist
+      }
+    }
+
+    let chapterDeleted = false;
+    if (deleteChapterDoc && chapterId) {
+      await deleteDoc(doc(db, 'chapters', chapterId));
+      chapterDeleted = true;
+    }
+
+    return { deletedQuestions, chapterDeleted };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${questionsPath}?chapterId=${chapterId}`);
+  }
+}
+
+
 export async function bulkImportQuestions(
   ownerId: string,
   items: QuestionInput[]
